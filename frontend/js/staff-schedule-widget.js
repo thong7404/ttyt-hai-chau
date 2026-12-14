@@ -596,60 +596,6 @@
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
-                            <div>
-                                <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Tổng lượt trực trong tuần</div>
-                                <div class="text-xl font-heading font-extrabold text-slate-900 mt-0.5">
-                                    <span id="sh-kpi-total-shifts">0</span> <span class="text-xs font-bold text-teal-700">lượt điều động</span>
-                                </div>
-                                <div class="text-[11px] text-emerald-600 font-semibold mt-0.5 flex items-center gap-0.5">
-                                    <span class="material-symbols-outlined text-xs">verified</span>Đồng bộ bảng LICH_LAM_VIEC
-                                </div>
-                            </div>
-                            <div class="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center font-bold">
-                                <span class="material-symbols-outlined text-2xl">groups</span>
-                            </div>
-                        </div>
-
-                        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
-                            <div>
-                                <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Quân số trung bình / ca</div>
-                                <div class="text-xl font-heading font-extrabold text-teal-700 mt-0.5">
-                                    <span id="sh-kpi-avg-staff">0.0</span> <span class="text-xs font-bold text-slate-500">NS/Ca</span>
-                                </div>
-                                <div class="text-[11px] text-teal-700 font-semibold mt-0.5">Ca của bạn tuần này: <b id="sh-kpi-my-shifts">0</b> ca</div>
-                            </div>
-                            <div class="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
-                                <span class="material-symbols-outlined text-2xl">diversity_3</span>
-                            </div>
-                        </div>
-
-                        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
-                            <div>
-                                <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Cơ cấu tác chiến 4 tổ</div>
-                                <div class="text-xl font-heading font-extrabold text-indigo-700 mt-0.5">4 Tổ / Ca</div>
-                                <div class="text-[11px] text-indigo-600 font-semibold mt-0.5">Khám • ĐD • CLS/Dược • Đón/KT</div>
-                            </div>
-                            <div class="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center">
-                                <span class="material-symbols-outlined text-2xl">schema</span>
-                            </div>
-                        </div>
-
-                        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
-                            <div>
-                                <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Trực đêm nội viện 24/7</div>
-                                <div class="text-xl font-heading font-extrabold text-rose-600 mt-0.5">
-                                    <span id="sh-kpi-night-total">0</span> <span class="text-xs font-bold text-slate-500">lượt/tuần</span>
-                                </div>
-                                <div class="text-[11px] text-emerald-600 font-semibold mt-0.5">Trực tiếp nhận & cấp cứu 24/7</div>
-                            </div>
-                            <div class="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
-                                <span class="material-symbols-outlined text-2xl">local_hospital</span>
-                            </div>
-                        </div>
-                    </div>
-
                     <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-3 text-xs">
                         <div class="flex flex-wrap items-center justify-between gap-3">
                             <div class="inline-flex p-1 bg-slate-100 rounded-lg border border-slate-200">
@@ -1057,18 +1003,6 @@
             const sDate = String(s.ngay_lam_viec || "").substring(0, 10);
             return sDate >= startYmd && sDate <= endYmd;
         });
-
-        const totalDeployments = weekShifts.length;
-        const activeCellCount = new Set(weekShifts.map(s => `${String(s.ngay_lam_viec).substring(0, 10)}_${s.ca_truc}`)).size;
-        const avgPerShift = activeCellCount > 0 ? (totalDeployments / activeCellCount).toFixed(1) : "0.0";
-        const myShiftsInWeek = currentUser ? weekShifts.filter(s => isRecordBelongToCurrentUser(s, currentUser)).length : 0;
-        const nightCountInWeek = weekShifts.filter(s => s.ca_truc === "Dem").length;
-
-        const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-        setTxt("sh-kpi-total-shifts", totalDeployments);
-        setTxt("sh-kpi-avg-staff", avgPerShift);
-        setTxt("sh-kpi-my-shifts", myShiftsInWeek);
-        setTxt("sh-kpi-night-total", nightCountInWeek);
 
         thead.innerHTML = `
             <tr class="bg-slate-100/80 text-slate-900 border-b border-slate-200 text-xs">

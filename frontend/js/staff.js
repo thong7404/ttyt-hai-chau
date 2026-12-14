@@ -1,16 +1,20 @@
 const STAFF_API_BASE = "http://127.0.0.1:8000/api/staff";
 const AI_OCR_BHYT_URL = "http://127.0.0.1:8001/api/ai/ocr-bhyt";
-const AI_SUMMARIZE_URL = "http://127.0.0.1:8001/api/ai/summarize-visit";
+
+const STAFF_PAGE_SIZE = 10;
 
 let bhytFrontFile = null;
-let bhytBackFile = null;
 let selectedClsImages = [];
 let cachedDashboardData = null;
 
+let lookupCurrentPage = 1;
+
 let vitalsStatusFilter = "ChoDo";
+let vitalsCurrentPage = 1;
 let currentVitalsPatient = null;
 
 let clsStatusFilter = "ChoLam";
+let clsCurrentPage = 1;
 let currentClsOrder = null;
 
 let staffModalCloseCallback = null;
@@ -34,9 +38,6 @@ function getInitials(name) {
     return clean.substring(0, 2).toUpperCase();
 }
 
-/**
- * Lấy ngày hiện tại chuẩn YYYY-MM-DD
- */
 function getTodayYmdStaff() {
     const now = new Date();
     const y = now.getFullYear();
@@ -45,9 +46,6 @@ function getTodayYmdStaff() {
     return `${y}-${m}-${d}`;
 }
 
-/**
- * Tính số ngày còn lại tính đến ngày hẹn
- */
 function calcDaysUntilAppointment(ngayHenYmd) {
     const todayYmd = getTodayYmdStaff();
     const d1 = new Date(todayYmd + "T00:00:00");
@@ -74,6 +72,80 @@ function extractClsDateYmd(cd) {
     return "";
 }
 
+/**
+ * Vẽ thanh phân trang dùng chung (10 dòng / trang) ngay dưới bảng
+ */
+function renderTablePagination(tbodyId, paginationId, totalItems, currentPage, pageSize, pageFnName) {
+    const tbody = document.getElementById(tbodyId);
+    if (!tbody) return;
+    const tableWrap = tbody.closest(".overflow-x-auto") || tbody.closest("table");
+    if (!tableWrap) return;
+
+    let pagerEl = document.getElementById(paginationId);
+    if (!pagerEl) {
+        pagerEl = document.createElement("div");
+        pagerEl.id = paginationId;
+        tableWrap.insertAdjacentElement("afterend", pagerEl);
+    }
+
+    if (totalItems === 0) {
+        pagerEl.className = "hidden";
+        pagerEl.innerHTML = "";
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+    const startItem = (safePage - 1) * pageSize + 1;
+    const endItem = Math.min(safePage * pageSize, totalItems);
+
+    const pages = [];
+    for (let p = 1; p <= totalPages; p++) {
+        if (p === 1 || p === totalPages || (p >= safePage - 1 && p <= safePage + 1)) {
+            pages.push(p);
+        } else if (pages[pages.length - 1] !== "...") {
+            pages.push("...");
+        }
+    }
+
+    const pageBtnsHtml = pages.map(p => {
+        if (p === "...") {
+            return `<span class="px-2 py-1 text-slate-400 font-bold">...</span>`;
+        }
+        const isActive = p === safePage;
+        return `
+            <button type="button" onclick="${pageFnName}(${p})"
+                    class="min-w-[32px] h-8 px-2.5 rounded-lg text-xs font-bold transition ${
+                        isActive
+                            ? "bg-teal-600 text-white shadow-2xs"
+                            : "bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200"
+                    }">
+                ${p}
+            </button>
+        `;
+    }).join("");
+
+    pagerEl.className = "pt-3 mt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs";
+    pagerEl.innerHTML = `
+        <div class="text-slate-500 font-semibold">
+            Hiển thị <b class="text-slate-800">${startItem}–${endItem}</b> / <b class="text-slate-800">${totalItems}</b> dòng (Trang ${safePage}/${totalPages})
+        </div>
+        ${totalPages > 1 ? `
+            <div class="flex items-center gap-1.5">
+                <button type="button" onclick="${pageFnName}(${safePage - 1})" ${safePage <= 1 ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang trước
+                </button>
+                ${pageBtnsHtml}
+                <button type="button" onclick="${pageFnName}(${safePage + 1})" ${safePage >= totalPages ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang sau
+                </button>
+            </div>
+        ` : ""}
+    `;
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     const user = getCurrentUser();
     if (user) {
@@ -97,6 +169,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     document.getElementById("vitals-calling-banner")?.remove();
     document.getElementById("cls-calling-banner")?.remove();
+    document.getElementById("rec-duty-shift-note")?.remove();
     document.querySelectorAll('button[onclick*="reAnnounceCurrent"]').forEach(btn => btn.remove());
 
     ensureUnifiedVitalsLayout();
@@ -167,6 +240,14 @@ function showReceptionSuccessModal(info, onClose = null) {
     document.getElementById("scm-title").textContent = "Đã Xác Nhận Tiếp Nhận & Cấp Số";
     document.getElementById("scm-subtitle").textContent = "Bệnh nhân đã được chuyển sang Danh sách Chờ đo sinh hiệu";
 
+    const isWalkIn = info.account_mode === "walkin_created" || info.account_mode === "walkin_reused";
+    const accountNoteHtml = info.account_note
+        ? `<tr class="${isWalkIn ? 'bg-sky-50/80' : 'bg-emerald-50/70'}">
+               <th class="py-2.5 px-3.5 font-semibold ${isWalkIn ? 'text-sky-900' : 'text-emerald-900'}">Hồ sơ tài khoản</th>
+               <td class="py-2.5 px-3.5 text-xs font-semibold ${isWalkIn ? 'text-sky-800' : 'text-emerald-800'} leading-relaxed">${info.account_note}</td>
+           </tr>`
+        : "";
+
     document.getElementById("scm-body").innerHTML = `
         <div class="overflow-hidden rounded-xl border border-slate-200">
             <table class="w-full text-left border-collapse text-xs sm:text-sm">
@@ -203,6 +284,7 @@ function showReceptionSuccessModal(info, onClose = null) {
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Bác sĩ phụ trách</th>
                         <td class="py-2.5 px-3.5 font-bold text-sky-800">${info.ten_bac_si || "Bác sĩ chuyên khoa"}</td>
                     </tr>
+                    ${accountNoteHtml}
                     <tr class="bg-amber-50/70">
                         <th class="py-2.5 px-3.5 font-semibold text-amber-900">Trạng thái tiếp theo</th>
                         <td class="py-2.5 px-3.5 font-bold text-amber-800">Chờ khám sàng lọc & đo sinh hiệu (P101)</td>
@@ -397,7 +479,6 @@ function ensureUnifiedVitalsLayout() {
                 </div>
                 <button type="button" onclick="clearVitalsFilters()"
                         class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                    <span class="material-symbols-outlined text-sm">filter_alt_off</span>
                     <span>Đặt lại bộ lọc</span>
                 </button>
             </div>
@@ -486,7 +567,6 @@ function ensureUnifiedClsLayout() {
                 </div>
                 <button type="button" onclick="clearClsFilters()"
                         class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                    <span class="material-symbols-outlined text-sm">filter_alt_off</span>
                     <span>Đặt lại bộ lọc</span>
                 </button>
             </div>
@@ -737,31 +817,81 @@ async function loadStaffDashboard() {
         setBadge("top-badge-vitals", waitingVitalsCount);
         setBadge("top-badge-cls", paidWaitingCls.length);
 
-        renderExamRoomsSelect(data.danh_sach_phong_kham || []);
+        renderExamRoomsSelect(data.phong_kham_dang_truc || [], data.ca_truc_hien_tai || null);
         renderLookupDepartmentOptions(data.danh_sach_khoa || [], data.lich_hen_cho || []);
         renderLookupDoctorOptions();
         renderReceptionBookingList(waitingBookings);
-        filterBookedAppointmentsTable();
+        filterBookedAppointmentsTable(false);
 
         renderVitalsDeptFilterOptions(data.danh_sach_khoa || [], allVitals);
-        renderVitalsListsAndTable();
+        renderVitalsListsAndTable(false);
 
         renderClsServiceFilterOptions(data.hang_doi_cls || []);
-        renderClsQueuesByPayment(data.hang_doi_cls || []);
+        renderClsQueuesByPayment(data.hang_doi_cls || [], false);
     } catch (error) {
         console.error("Lỗi tải dữ liệu Nhân viên y tế:", error);
     }
 }
 
-function renderExamRoomsSelect(rooms) {
+/**
+ * Đã bỏ khung dòng ghi chú "Đang lọc theo lịch làm việc..." theo yêu cầu
+ */
+function ensureReceptionDutyStatusNote() {
+    document.getElementById("rec-duty-shift-note")?.remove();
+}
+
+function setReceptionSubmitAvailability(canSubmit) {
+    const submitBtn = document.querySelector('#staff-reception-form button[type="submit"]');
+    if (!submitBtn) return;
+
+    submitBtn.disabled = !canSubmit;
+    if (canSubmit) {
+        submitBtn.className = "w-full py-3.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-2 transition";
+        submitBtn.innerHTML = `
+            <span class="material-symbols-outlined text-lg">confirmation_number</span>
+            <span>XÁC NHẬN TIẾP NHẬN & CẤP SỐ THỨ TỰ KHÁM SÀNG LỌC</span>
+        `;
+    } else {
+        submitBtn.className = "w-full py-3.5 rounded-xl bg-slate-300 text-slate-600 font-extrabold text-xs flex items-center justify-center gap-2 cursor-not-allowed";
+        submitBtn.innerHTML = `
+            <span class="material-symbols-outlined text-lg">event_busy</span>
+            <span>KHÔNG CÓ BÁC SĨ TRỰC CA NÀY — VUI LÒNG ĐỢI CA SAU / NGÀY MAI</span>
+        `;
+    }
+}
+
+function renderExamRoomsSelect(activeRooms, shiftInfo = null) {
     const select = document.getElementById("rec-ma-phong-kham");
+    const docSelect = document.getElementById("rec-ma-bac-si");
     if (!select) return;
+
+    ensureReceptionDutyStatusNote();
+    const rooms = Array.isArray(activeRooms) ? activeRooms : [];
+
+    if (rooms.length === 0) {
+        select.innerHTML = `<option value="">-- Không có khoa/phòng nào có bác sĩ trực ca này (Đợi ngày mai) --</option>`;
+        select.disabled = true;
+        if (docSelect) {
+            docSelect.innerHTML = `<option value="">-- Không có bác sĩ trực --</option>`;
+            docSelect.disabled = true;
+        }
+        setReceptionSubmitAvailability(false);
+        return;
+    }
+
+    const previousVal = select.value;
+    select.disabled = false;
     select.innerHTML = rooms.map(r => `
         <option value="${r.ma_phong}" data-ma-khoa="${r.ma_khoa || ''}">
-            Phòng ${r.so_phong} - ${r.ten_phong} (${r.ten_khoa} • Giá khám: ${Number(r.gia_kham).toLocaleString("vi-VN")}đ)
+            Phòng ${r.so_phong} - ${r.ten_phong} (${r.ten_khoa} • Giá khám: ${Number(r.gia_kham || 0).toLocaleString("vi-VN")}đ)
         </option>
     `).join("");
 
+    if (previousVal && rooms.some(r => String(r.ma_phong) === String(previousVal))) {
+        select.value = previousVal;
+    }
+
+    setReceptionSubmitAvailability(true);
     onChangeReceptionRoom();
 }
 
@@ -770,36 +900,44 @@ function onChangeReceptionRoom(preferredDoctorId = null) {
     const docSelect = document.getElementById("rec-ma-bac-si");
     if (!roomSelect || !docSelect) return;
 
-    const selectedOpt = roomSelect.options[roomSelect.selectedIndex];
-    const maKhoa = selectedOpt ? selectedOpt.getAttribute("data-ma-khoa") : "";
+    const selectedRoomId = roomSelect.value;
+    const activeDutyDoctors = (cachedDashboardData && Array.isArray(cachedDashboardData.lich_truc_bac_si_hien_tai))
+        ? cachedDashboardData.lich_truc_bac_si_hien_tai
+        : [];
 
-    const allDoctors = getAllDoctorsList();
-    let deptDoctors = maKhoa
-        ? allDoctors.filter(d => String(d.ma_khoa || "") === String(maKhoa))
-        : allDoctors;
-
-    if (deptDoctors.length === 0) {
-        deptDoctors = allDoctors;
+    if (!selectedRoomId) {
+        docSelect.innerHTML = `<option value="">-- Không có bác sĩ trực --</option>`;
+        docSelect.disabled = true;
+        setReceptionSubmitAvailability(false);
+        return;
     }
 
-    if (deptDoctors.length === 0) {
-        docSelect.innerHTML = `<option value="ANY">Bác sĩ phân công theo ca trực</option>`;
-    } else {
-        docSelect.innerHTML =
-            deptDoctors.map(d => `
-                <option value="${d.ma_nhan_vien}">
-                    ${d.ho_ten} (${d.ten_khoa || 'Bác sĩ khám'})
-                </option>
-            `).join("") +
-            `<option value="ANY">-- Bác sĩ bất kỳ trong khoa --</option>`;
+    const dutyDocsInRoom = activeDutyDoctors.filter(d => String(d.ma_phong) === String(selectedRoomId));
+
+    if (dutyDocsInRoom.length === 0) {
+        docSelect.innerHTML = `<option value="">-- Không có bác sĩ trực phòng này (Đợi ngày mai) --</option>`;
+        docSelect.disabled = true;
+        setReceptionSubmitAvailability(false);
+        return;
     }
+
+    docSelect.disabled = false;
+    docSelect.innerHTML = dutyDocsInRoom.map(d => `
+        <option value="${d.ma_nhan_vien}">
+            ${d.ho_ten} (${d.ten_khoa || 'Bác sĩ trực'})
+        </option>
+    `).join("");
 
     if (preferredDoctorId) {
-        const exists = Array.from(docSelect.options).some(opt => String(opt.value) === String(preferredDoctorId));
-        if (exists) {
-            docSelect.value = preferredDoctorId;
+        const matched = dutyDocsInRoom.find(
+            d => String(d.ma_nhan_vien) === String(preferredDoctorId) || String(d.ma_nguoi_dung || "") === String(preferredDoctorId)
+        );
+        if (matched) {
+            docSelect.value = matched.ma_nhan_vien;
         }
     }
+
+    setReceptionSubmitAvailability(true);
 }
 
 function renderLookupDepartmentOptions(departments, bookings) {
@@ -861,48 +999,43 @@ function renderLookupDoctorOptions() {
 
 function onLookupDeptFilterChange() {
     renderLookupDoctorOptions();
-    filterBookedAppointmentsTable();
+    filterBookedAppointmentsTable(true);
 }
 
 // =========================================================================
-// 2. QUÉT BHYT 2 MẶT & TRA CỨU LỊCH HẸN (CÓ KIỂM TRA "CHƯA TỚI NGÀY")
+// 2. QUÉT THẺ BHYT MẶT TRƯỚC (AI OCR) & TRA CỨU LỊCH HẸN (10 DÒNG / TRANG)
 // =========================================================================
-function handleSelectBhytSide(event, side) {
+function handleSelectBhytSide(event, side = "front") {
     const file = event.target.files[0];
     if (!file) return;
 
-    if (side === "front") {
-        bhytFrontFile = file;
-        const img = document.getElementById("bhyt-front-preview");
-        img.src = URL.createObjectURL(file);
-        img.classList.remove("hidden");
-    } else {
-        bhytBackFile = file;
-        const img = document.getElementById("bhyt-back-preview");
+    bhytFrontFile = file;
+    const img = document.getElementById("bhyt-front-preview");
+    if (img) {
         img.src = URL.createObjectURL(file);
         img.classList.remove("hidden");
     }
 
-    document.getElementById("ocr-status-msg").textContent =
-        `Đã tải: ${bhytFrontFile ? "Mặt trước ✅" : ""} ${bhytBackFile ? "| Mặt sau ✅" : ""}. Bấm nút AI Quét bên trên!`;
+    const statusMsg = document.getElementById("ocr-status-msg");
+    if (statusMsg) {
+        statusMsg.className = "text-[11px] font-semibold text-teal-700 text-center";
+        statusMsg.textContent = "Đã tải ảnh mặt trước thẻ BHYT. Bấm nút AI Quét bên trên!";
+    }
 }
 
 async function scanBhytWithAi() {
     if (!bhytFrontFile) {
-        showStaffNoticeModal("Thiếu Ảnh Thẻ BHYT", "Vui lòng chọn ảnh MẶT TRƯỚC thẻ BHYT (và mặt sau nếu có) trước khi quét!", true);
+        showStaffNoticeModal("Thiếu Ảnh Thẻ BHYT", "Vui lòng chọn ảnh MẶT TRƯỚC thẻ BHYT trước khi quét!", true);
         return;
     }
 
     const btn = document.getElementById("btn-run-ocr");
     const statusMsg = document.getElementById("ocr-status-msg");
     btn.disabled = true;
-    btn.innerHTML = `<span class="material-symbols-outlined animate-spin text-base">progress_activity</span><span>AI đang đọc 2 mặt thẻ BHYT...</span>`;
+    btn.innerHTML = `<span class="material-symbols-outlined animate-spin text-base">progress_activity</span><span>AI đang đọc thẻ BHYT...</span>`;
 
     const formData = new FormData();
     formData.append("front_file", bhytFrontFile);
-    if (bhytBackFile) {
-        formData.append("back_file", bhytBackFile);
-    }
 
     try {
         const res = await fetch(AI_OCR_BHYT_URL, {
@@ -911,12 +1044,19 @@ async function scanBhytWithAi() {
         });
         const ocrData = await res.json();
 
+        if (ocrData.status === "error") {
+            statusMsg.className = "text-xs font-bold text-amber-700 text-center";
+            statusMsg.textContent = ocrData.message || "Không đọc được thông tin từ ảnh thẻ BHYT, vui lòng chụp rõ nét hơn.";
+            return;
+        }
+
         if (ocrData.ho_ten) document.getElementById("rec-ho-ten").value = ocrData.ho_ten.toUpperCase();
         if (ocrData.ngay_sinh) document.getElementById("rec-ngay-sinh").value = ocrData.ngay_sinh;
         if (ocrData.gioi_tinh) {
             document.getElementById("rec-gioi-tinh").value =
                 (ocrData.gioi_tinh.includes("Nữ") || ocrData.gioi_tinh === "Nu") ? "Nu" : "Nam";
         }
+        if (ocrData.vneid) document.getElementById("rec-vneid").value = ocrData.vneid;
         if (ocrData.so_the_bhyt) document.getElementById("rec-so-bhyt").value = ocrData.so_the_bhyt;
         if (ocrData.han_the_bhyt) document.getElementById("rec-han-bhyt").value = ocrData.han_the_bhyt;
         if (ocrData.noi_dk_kcb_ban_dau || ocrData.noi_dang_ky_bhyt) {
@@ -925,13 +1065,13 @@ async function scanBhytWithAi() {
         if (ocrData.dia_chi) document.getElementById("rec-dia-chi").value = ocrData.dia_chi;
 
         statusMsg.className = "text-xs font-bold text-emerald-700 text-center";
-        statusMsg.textContent = "✅ AI đã bóc tách thành công thông tin thẻ BHYT và tự động điền vào phiếu!";
+        statusMsg.textContent = "AI đã bóc tách thành công thông tin mặt trước thẻ BHYT và tự động điền vào phiếu!";
     } catch (error) {
         statusMsg.className = "text-xs font-bold text-red-600 text-center";
-        statusMsg.textContent = "⚠️ Không kết nối được tới Server AI (Cổng 8001). Hãy kiểm tra cửa sổ chạy uvicorn!";
+        statusMsg.textContent = "Không kết nối được tới Server AI (Cổng 8001). Hãy kiểm tra cửa sổ chạy uvicorn!";
     } finally {
         btn.disabled = false;
-        btn.innerHTML = `<span class="material-symbols-outlined text-base">auto_fix_high</span><span>AI QUÉT 2 MẶT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM</span>`;
+        btn.innerHTML = `<span class="material-symbols-outlined text-base">auto_fix_high</span><span>AI QUÉT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM</span>`;
     }
 }
 
@@ -986,9 +1126,16 @@ function renderReceptionBookingList(bookings) {
     }).join("");
 }
 
-function filterBookedAppointmentsTable() {
+function goToLookupPage(page) {
+    lookupCurrentPage = Math.max(1, page);
+    filterBookedAppointmentsTable(false);
+}
+
+function filterBookedAppointmentsTable(resetPage = true) {
     const tbody = document.getElementById("lookup-booking-tbody");
     if (!tbody || !cachedDashboardData) return;
+
+    if (resetPage) lookupCurrentPage = 1;
 
     const keyword = (document.getElementById("lookup-keyword-input")?.value || "").toLowerCase().trim();
     const deptFilter = document.getElementById("lookup-dept-select")?.value || "ALL";
@@ -1033,10 +1180,16 @@ function filterBookedAppointmentsTable() {
 
     if (filtered.length === 0) {
         tbody.innerHTML = `<tr><td colspan="11" class="p-6 text-center text-slate-500">Không tìm thấy lịch hẹn phù hợp với bộ lọc hiện tại.</td></tr>`;
+        renderTablePagination("lookup-booking-tbody", "lookup-booking-pagination", 0, 1, STAFF_PAGE_SIZE, "goToLookupPage");
         return;
     }
 
-    tbody.innerHTML = filtered.map(b => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / STAFF_PAGE_SIZE));
+    if (lookupCurrentPage > totalPages) lookupCurrentPage = totalPages;
+    const startIdx = (lookupCurrentPage - 1) * STAFF_PAGE_SIZE;
+    const pageRows = filtered.slice(startIdx, startIdx + STAFF_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(b => {
         const isWaiting = b.trang_thai_hen === "ChoTiepNhan";
         const isCanceled = b.trang_thai_hen === "DaHuy";
         const appDate = String(b.ngay_hen_kham || "").substring(0, 10);
@@ -1048,7 +1201,7 @@ function filterBookedAppointmentsTable() {
         } else if (!isWaiting) {
             statusBadgeHtml = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">Đã tiếp nhận</span>`;
         } else if (isFuture) {
-            statusBadgeHtml = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 border border-sky-200 whitespace-nowrap">📅 Chưa tới ngày</span>`;
+            statusBadgeHtml = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 border border-sky-200 whitespace-nowrap">Chưa tới ngày</span>`;
         } else {
             statusBadgeHtml = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 whitespace-nowrap">Chờ tiếp nhận</span>`;
         }
@@ -1092,6 +1245,15 @@ function filterBookedAppointmentsTable() {
             </tr>
         `;
     }).join("");
+
+    renderTablePagination(
+        "lookup-booking-tbody",
+        "lookup-booking-pagination",
+        filtered.length,
+        lookupCurrentPage,
+        STAFF_PAGE_SIZE,
+        "goToLookupPage"
+    );
 }
 
 function clearLookupFilters() {
@@ -1110,13 +1272,9 @@ function clearLookupFilters() {
     if (dateEl) dateEl.value = "";
     if (sortEl) sortEl.value = "ASC";
 
-    filterBookedAppointmentsTable();
+    filterBookedAppointmentsTable(true);
 }
 
-/**
- * Điền thông tin lịch hẹn vào Phiếu tiếp nhận.
- * Nếu chưa tới ngày hẹn (ngay_hen_kham > hôm nay) thì hiện Hộp thoại xác nhận khám trước ngày đã đặt lịch!
- */
 function fillReceptionByAppointmentId(maLichHen, forceEarlyConfirm = false) {
     if (!cachedDashboardData) return;
     const b = (cachedDashboardData.lich_hen_cho || []).find(item => String(item.ma_lich_hen) === String(maLichHen));
@@ -1125,7 +1283,6 @@ function fillReceptionByAppointmentId(maLichHen, forceEarlyConfirm = false) {
     const todayYmd = getTodayYmdStaff();
     const appDate = String(b.ngay_hen_kham || "").substring(0, 10);
 
-    // Nếu lịch hẹn chưa tới ngày và chưa xác nhận khám sớm -> Hiện hộp thoại xác nhận
     if (appDate > todayYmd && !forceEarlyConfirm) {
         showEarlyAppointmentConfirmModal(b);
         return;
@@ -1149,15 +1306,27 @@ function fillReceptionByAppointmentId(maLichHen, forceEarlyConfirm = false) {
     document.getElementById("rec-tien-su").value = b.tien_su_di_ung_benh_nen || "Không có";
 
     const roomSelect = document.getElementById("rec-ma-phong-kham");
-    if (b.ma_phong && roomSelect) {
+    const activeRooms = (cachedDashboardData && cachedDashboardData.phong_kham_dang_truc) || [];
+    const activeDocs = (cachedDashboardData && cachedDashboardData.lich_truc_bac_si_hien_tai) || [];
+
+    const roomOnDuty = b.ma_phong && activeRooms.some(r => String(r.ma_phong) === String(b.ma_phong));
+    const docOnDutyInRoom = roomOnDuty && b.ma_bac_si && activeDocs.some(
+        d => String(d.ma_phong) === String(b.ma_phong) && String(d.ma_nhan_vien) === String(b.ma_bac_si)
+    );
+
+    if (roomOnDuty && roomSelect) {
         roomSelect.value = b.ma_phong;
+        onChangeReceptionRoom(docOnDutyInRoom ? b.ma_bac_si : null);
+    } else {
+        onChangeReceptionRoom();
+        showStaffNoticeModal(
+            "Khoa / Bác Sĩ Không Trực Ca Này",
+            `Khoa ${b.ten_khoa || ""} (${b.ten_bac_si || "Bác sĩ hẹn"}) hiện không có lịch trực trong ca này. Vui lòng chọn khoa đang trực hoặc hẹn bệnh nhân quay lại đúng ca trực / ngày mai!`,
+            true
+        );
     }
-    onChangeReceptionRoom(b.ma_bac_si || null);
 }
 
-/**
- * Hộp thoại xác nhận khi bệnh nhân đến khám trước ngày đã đặt lịch
- */
 function showEarlyAppointmentConfirmModal(b) {
     const todayYmd = getTodayYmdStaff();
     const appDate = String(b.ngay_hen_kham || "").substring(0, 10);
@@ -1187,7 +1356,7 @@ function showEarlyAppointmentConfirmModal(b) {
 
             <div class="p-6 space-y-4 text-xs sm:text-sm">
                 <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
-                    ⚠️ Bệnh nhân <b class="uppercase">${b.ho_ten || "-"}</b> (Mã BN: <b>#${b.ma_benh_nhan}</b>) đặt lịch hẹn vào ngày
+                    Bệnh nhân <b class="uppercase">${b.ho_ten || "-"}</b> (Mã BN: <b>#${b.ma_benh_nhan}</b>) đặt lịch hẹn vào ngày
                     <b class="text-rose-600">${appDate}</b> (${b.khung_gio_hen}), nhưng hôm nay là ngày <b>${todayYmd}</b>.
                 </div>
 
@@ -1254,13 +1423,46 @@ function resetReceptionForm() {
     document.getElementById("staff-reception-form").reset();
     document.getElementById("rec-ma-lich-hen").value = "";
     document.getElementById("rec-ma-benh-nhan").value = "";
-    onChangeReceptionRoom();
+
+    bhytFrontFile = null;
+    const frontInput = document.getElementById("bhyt-front-input");
+    if (frontInput) frontInput.value = "";
+    const frontPreview = document.getElementById("bhyt-front-preview");
+    if (frontPreview) {
+        frontPreview.src = "";
+        frontPreview.classList.add("hidden");
+    }
+    const statusMsg = document.getElementById("ocr-status-msg");
+    if (statusMsg) {
+        statusMsg.className = "text-[11px] text-slate-400 text-center";
+        statusMsg.textContent = "Tải lên ảnh mặt trước thẻ BHYT rồi bấm nút quét AI để tự động điền thông tin.";
+    }
+
+    if (cachedDashboardData) {
+        renderExamRoomsSelect(
+            cachedDashboardData.phong_kham_dang_truc || [],
+            cachedDashboardData.ca_truc_hien_tai || null
+        );
+    } else {
+        onChangeReceptionRoom();
+    }
 }
 
 async function submitReceivePatient(event) {
     event.preventDefault();
-    const user = getCurrentUser();
 
+    const selectedRoomVal = document.getElementById("rec-ma-phong-kham")?.value || "";
+    const selectedDocVal = document.getElementById("rec-ma-bac-si")?.value || "";
+    if (!selectedRoomVal || !selectedDocVal) {
+        showStaffNoticeModal(
+            "Không Có Bác Sĩ Trực",
+            "Hiện tại không có khoa/bác sĩ nào có lịch trực trong ca này. Vui lòng đợi ca tiếp theo hoặc ngày mai!",
+            true
+        );
+        return;
+    }
+
+    const user = getCurrentUser();
     const roomSelect = document.getElementById("rec-ma-phong-kham");
     const docSelect = document.getElementById("rec-ma-bac-si");
     const selectedRoomText = roomSelect && roomSelect.selectedIndex >= 0
@@ -1286,8 +1488,8 @@ async function submitReceivePatient(event) {
         dia_chi: document.getElementById("rec-dia-chi").value.trim(),
         trieu_chung_ban_dau: document.getElementById("rec-trieu-chung").value.trim(),
         tien_su_di_ung_benh_nen: document.getElementById("rec-tien-su").value.trim(),
-        ma_phong_kham: document.getElementById("rec-ma-phong-kham").value,
-        ma_bac_si: document.getElementById("rec-ma-bac-si")?.value || null
+        ma_phong_kham: selectedRoomVal,
+        ma_bac_si: selectedDocVal
     };
 
     try {
@@ -1310,6 +1512,8 @@ async function submitReceivePatient(event) {
             so_thu_tu_kham: data.so_thu_tu_kham,
             ma_ho_so_kham: data.ma_ho_so_kham,
             ma_benh_nhan: data.ma_benh_nhan,
+            account_mode: data.account_mode || "",
+            account_note: data.account_note || "",
             ho_ten: payload.ho_ten,
             so_dien_thoai: payload.so_dien_thoai,
             so_the_bhyt: payload.so_the_bhyt,
@@ -1322,7 +1526,7 @@ async function submitReceivePatient(event) {
 }
 
 // =========================================================================
-// 3. KHÁM SÀNG LỌC & ĐO CHỈ SỐ SINH HIỆU
+// 3. KHÁM SÀNG LỌC & ĐO CHỈ SỐ SINH HIỆU (10 DÒNG / TRANG • ĐÃ ĐO CHỈ XEM)
 // =========================================================================
 function renderVitalsDeptFilterOptions(departments, vitalsList) {
     const select = document.getElementById("vt-dept-filter");
@@ -1351,7 +1555,7 @@ function setVitalsStatusFilter(status) {
     if (statusSelect && statusSelect.value !== status) {
         statusSelect.value = status;
     }
-    renderVitalsListsAndTable();
+    renderVitalsListsAndTable(true);
 }
 
 function clearVitalsFilters() {
@@ -1367,10 +1571,17 @@ function clearVitalsFilters() {
     setVitalsStatusFilter("ChoDo");
 }
 
-function renderVitalsListsAndTable() {
+function goToVitalsPage(page) {
+    vitalsCurrentPage = Math.max(1, page);
+    renderVitalsListsAndTable(false);
+}
+
+function renderVitalsListsAndTable(resetPage = true) {
     ensureUnifiedVitalsLayout();
     const tbody = document.getElementById("vitals-table-tbody");
     if (!tbody) return;
+
+    if (resetPage) vitalsCurrentPage = 1;
 
     const allVitals = getAllVitalsRecords();
     const keyword = (document.getElementById("vt-search-input")?.value || "").toLowerCase().trim();
@@ -1426,10 +1637,16 @@ function renderVitalsListsAndTable() {
                 <td colspan="10" class="p-8 text-center text-slate-500">${emptyMsg}</td>
             </tr>
         `;
+        renderTablePagination("vitals-table-tbody", "vitals-table-pagination", 0, 1, STAFF_PAGE_SIZE, "goToVitalsPage");
         return;
     }
 
-    tbody.innerHTML = filtered.map(hs => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / STAFF_PAGE_SIZE));
+    if (vitalsCurrentPage > totalPages) vitalsCurrentPage = totalPages;
+    const startIdx = (vitalsCurrentPage - 1) * STAFF_PAGE_SIZE;
+    const pageRows = filtered.slice(startIdx, startIdx + STAFF_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(hs => {
         const isWaiting = hs.trang_thai_do === "ChoDo";
         const recDate = extractVitalsDateYmd(hs) || "-";
         const recTime = hs.thoi_gian_tiep_nhan && String(hs.thoi_gian_tiep_nhan).length > 10
@@ -1489,13 +1706,22 @@ function renderVitalsListsAndTable() {
                                     ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
                                     : 'bg-slate-100 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-300'
                             } font-bold text-xs inline-flex items-center gap-1 transition whitespace-nowrap">
-                        <span class="material-symbols-outlined text-sm">${isWaiting ? 'vital_signs' : 'edit_note'}</span>
-                        <span>${isWaiting ? 'Nhập sinh hiệu' : 'Xem / Sửa'}</span>
+                        <span class="material-symbols-outlined text-sm">${isWaiting ? 'vital_signs' : 'visibility'}</span>
+                        <span>${isWaiting ? 'Nhập sinh hiệu' : 'Xem sinh hiệu'}</span>
                     </button>
                 </td>
             </tr>
         `;
     }).join("");
+
+    renderTablePagination(
+        "vitals-table-tbody",
+        "vitals-table-pagination",
+        filtered.length,
+        vitalsCurrentPage,
+        STAFF_PAGE_SIZE,
+        "goToVitalsPage"
+    );
 }
 
 function openVitalsFormForPatient(maHoSo) {
@@ -1512,6 +1738,8 @@ function populateVitalsFormByRecord(hs) {
     currentVitalsPatient = hs;
 
     const isWaiting = hs.trang_thai_do === "ChoDo";
+    const readOnly = !isWaiting;
+
     document.getElementById("vt-card-stt").textContent = `#${hs.so_thu_tu_kham || 1}`;
     document.getElementById("vt-card-name").textContent = hs.ho_ten || "Bệnh nhân";
     document.getElementById("vt-card-codes").textContent = `Hồ sơ: #${hs.ma_ho_so_kham} • Mã BN: #${hs.ma_benh_nhan}`;
@@ -1536,63 +1764,48 @@ function populateVitalsFormByRecord(hs) {
     document.getElementById("vt-card-allergy").textContent = hs.tien_su_di_ung_benh_nen || "Không có";
 
     document.getElementById("vt-ma-ho-so").value = hs.ma_ho_so_kham;
-    document.getElementById("vt-trieu-chung-goc").value = hs.trieu_chung_lam_sang || "Khám bệnh";
-    document.getElementById("vt-tien-su-goc").value = hs.tien_su_di_ung_benh_nen || "Không có";
-
     document.getElementById("vt-mach").value = hs.mach || 78;
     document.getElementById("vt-nhiet-do").value = hs.nhiet_do || 37.0;
     document.getElementById("vt-huyet-ap").value = hs.huyet_ap || "120/80";
     document.getElementById("vt-nhip-tho").value = hs.nhip_tho || 18;
     document.getElementById("vt-can-nang").value = hs.can_nang || 62;
     document.getElementById("vt-chieu-cao").value = hs.chieu_cao || 168;
-    document.getElementById("vt-ai-summary").value = hs.tom_tat_benh_su_ai || "";
 
-    document.getElementById("vitals-selected-patient-label").textContent =
-        `Đang nhập sinh hiệu cho: ${hs.ho_ten} (Hồ sơ #${hs.ma_ho_so_kham} • STT #${hs.so_thu_tu_kham} • Chuyển tới Phòng ${hs.so_phong || "P102"} - ${hs.ten_bac_si || ""})`;
+    ["vt-mach", "vt-nhiet-do", "vt-huyet-ap", "vt-nhip-tho", "vt-can-nang", "vt-chieu-cao"].forEach(id => {
+        const input = document.getElementById(id);
+        if (!input) return;
+        input.disabled = readOnly;
+        input.classList.toggle("bg-slate-100", readOnly);
+        input.classList.toggle("cursor-not-allowed", readOnly);
+    });
+
+    const submitBtn = document.querySelector('#vitals-form-card button[type="submit"]');
+    if (submitBtn) {
+        submitBtn.classList.toggle("hidden", readOnly);
+    }
+
+    document.getElementById("vt-readonly-banner")?.remove();
+
+    document.getElementById("vitals-selected-patient-label").textContent = readOnly
+        ? `Đang xem chỉ số sinh hiệu của: ${hs.ho_ten} (Hồ sơ #${hs.ma_ho_so_kham} • STT #${hs.so_thu_tu_kham} • Đã chuyển tới Phòng ${hs.so_phong || "P102"})`
+        : `Đang nhập sinh hiệu cho: ${hs.ho_ten} (Hồ sơ #${hs.ma_ho_so_kham} • STT #${hs.so_thu_tu_kham} • Chuyển tới Phòng ${hs.so_phong || "P102"} - ${hs.ten_bac_si || ""})`;
 }
 
 function reAnnounceCurrentVitalsPatient() {
-    // Đã tắt thanh thông báo gọi loa theo yêu cầu
-}
-
-async function generateAiVisitSummary() {
-    const maHoSo = document.getElementById("vt-ma-ho-so").value;
-    if (!maHoSo) {
-        showStaffNoticeModal("Chưa Chọn Bệnh Nhân", "Vui lòng chọn một bệnh nhân trước khi dùng AI tóm tắt!", true);
-        return;
-    }
-
-    const btn = document.getElementById("btn-ai-summarize");
-    btn.disabled = true;
-    btn.textContent = "⏳ AI đang phân tích...";
-
-    const payload = {
-        trieu_chung_ban_dau: document.getElementById("vt-trieu-chung-goc").value,
-        tien_su_di_ung: document.getElementById("vt-tien-su-goc").value,
-        mach: parseInt(document.getElementById("vt-mach").value || "78", 10),
-        nhiet_do: parseFloat(document.getElementById("vt-nhiet-do").value || "37.0"),
-        huyet_ap: document.getElementById("vt-huyet-ap").value || "120/80"
-    };
-
-    try {
-        const res = await fetch(AI_SUMMARIZE_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        document.getElementById("vt-ai-summary").value = data.tom_tat_benh_su_ai || "";
-    } catch (error) {
-        document.getElementById("vt-ai-summary").value =
-            `- Triệu chứng: ${payload.trieu_chung_ban_dau}\n- Tiền sử dị ứng: ${payload.tien_su_di_ung}\n- Sinh hiệu: Mạch ${payload.mach} l/p, Nhiệt độ ${payload.nhiet_do}°C, HA ${payload.huyet_ap} mmHg.`;
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = `<span class="material-symbols-outlined text-sm">auto_awesome</span><span>AI Tự Động Tóm Tắt Ngay</span>`;
-    }
+    // Đã tắt thanh thông báo gọi loa
 }
 
 async function submitVitalSigns(event) {
     event.preventDefault();
+    if (currentVitalsPatient && currentVitalsPatient.trang_thai_do !== "ChoDo") {
+        showStaffNoticeModal(
+            "Chỉ Được Xem",
+            "Hồ sơ này đã hoàn tất đo sinh hiệu, không thể chỉnh sửa lại!",
+            true
+        );
+        return;
+    }
+
     const maHoSo = document.getElementById("vt-ma-ho-so").value;
     if (!maHoSo) {
         showStaffNoticeModal("Chưa Chọn Bệnh Nhân", "Vui lòng chọn một bệnh nhân để lưu chỉ số sinh hiệu!", true);
@@ -1608,8 +1821,7 @@ async function submitVitalSigns(event) {
         huyet_ap: document.getElementById("vt-huyet-ap").value,
         nhip_tho: document.getElementById("vt-nhip-tho").value,
         can_nang: document.getElementById("vt-can-nang").value,
-        chieu_cao: document.getElementById("vt-chieu-cao").value,
-        tom_tat_benh_su_ai: document.getElementById("vt-ai-summary").value.trim()
+        chieu_cao: document.getElementById("vt-chieu-cao").value
     };
 
     const patientSnapshot = currentVitalsPatient || {};
@@ -1654,7 +1866,7 @@ async function submitVitalSigns(event) {
 }
 
 // =========================================================================
-// 4. DỊCH VỤ CẬN LÂM SÀNG (HIỂN THỊ DẠNG BẢNG TABLE + TRANG NHẬP KQ RIÊNG)
+// 4. DỊCH VỤ CẬN LÂM SÀNG (10 DÒNG / TRANG • ĐÃ CÓ KQ CHỈ XEM)
 // =========================================================================
 function renderClsServiceFilterOptions(allOrders) {
     const select = document.getElementById("cls-service-filter");
@@ -1680,7 +1892,7 @@ function setClsStatusFilter(status) {
     if (statusSelect && statusSelect.value !== status) {
         statusSelect.value = status;
     }
-    renderClsQueuesByPayment();
+    renderClsQueuesByPayment(null, true);
 }
 
 function clearClsFilters() {
@@ -1696,10 +1908,17 @@ function clearClsFilters() {
     setClsStatusFilter("ChoLam");
 }
 
-function renderClsQueuesByPayment(ordersParam = null) {
+function goToClsPage(page) {
+    clsCurrentPage = Math.max(1, page);
+    renderClsQueuesByPayment(null, false);
+}
+
+function renderClsQueuesByPayment(ordersParam = null, resetPage = true) {
     ensureUnifiedClsLayout();
     const tbody = document.getElementById("cls-table-tbody");
     if (!tbody) return;
+
+    if (resetPage) clsCurrentPage = 1;
 
     const allOrders = ordersParam || (cachedDashboardData ? cachedDashboardData.hang_doi_cls : []) || [];
     const keyword = (document.getElementById("cls-search-input")?.value || "").toLowerCase().trim();
@@ -1768,10 +1987,16 @@ function renderClsQueuesByPayment(ordersParam = null) {
                 </td>
             </tr>
         `;
+        renderTablePagination("cls-table-tbody", "cls-table-pagination", 0, 1, STAFF_PAGE_SIZE, "goToClsPage");
         return;
     }
 
-    tbody.innerHTML = filtered.map(cd => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / STAFF_PAGE_SIZE));
+    if (clsCurrentPage > totalPages) clsCurrentPage = totalPages;
+    const startIdx = (clsCurrentPage - 1) * STAFF_PAGE_SIZE;
+    const pageRows = filtered.slice(startIdx, startIdx + STAFF_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(cd => {
         const isUnpaid = cd.trang_thai_nop_tien === "ChuaNop";
         const isDone = cd.trang_thai_thuc_hien === "DaCoKetQua";
         const imgCount = cd.danh_sach_anh ? cd.danh_sach_anh.length : 0;
@@ -1819,7 +2044,7 @@ function renderClsQueuesByPayment(ordersParam = null) {
                             ? 'bg-amber-100 text-amber-800'
                             : (isDone ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800')
                     }">
-                        ${isUnpaid ? '💳 Chờ đóng phí' : (isDone ? 'Đã có kết quả' : 'Chờ làm CLS')}
+                        ${isUnpaid ? 'Chờ đóng phí' : (isDone ? 'Đã có kết quả' : 'Chờ làm CLS')}
                     </span>
                 </td>
                 <td class="p-3 text-right">
@@ -1832,14 +2057,23 @@ function renderClsQueuesByPayment(ordersParam = null) {
                                         ? 'bg-sky-600 hover:bg-sky-700 text-white shadow-2xs'
                                         : 'bg-slate-100 hover:bg-sky-600 text-sky-700 hover:text-white border border-sky-300'
                                 } font-bold text-xs inline-flex items-center gap-1 transition whitespace-nowrap">
-                            <span class="material-symbols-outlined text-sm">${!isDone ? 'biotech' : 'edit_note'}</span>
-                            <span>${!isDone ? 'Nhập kết quả' : 'Xem / Sửa KQ'}</span>
+                            <span class="material-symbols-outlined text-sm">${!isDone ? 'biotech' : 'visibility'}</span>
+                            <span>${!isDone ? 'Nhập kết quả' : 'Xem kết quả'}</span>
                         </button>
                     `}
                 </td>
             </tr>
         `;
     }).join("");
+
+    renderTablePagination(
+        "cls-table-tbody",
+        "cls-table-pagination",
+        filtered.length,
+        clsCurrentPage,
+        STAFF_PAGE_SIZE,
+        "goToClsPage"
+    );
 }
 
 function openClsFormForOrder(maChiDinhCls) {
@@ -1858,10 +2092,31 @@ function callAndSelectClsOrder(maChiDinhCls) {
     openClsFormForOrder(maChiDinhCls);
 }
 
+function renderSavedClsImagesReadOnly(savedImages) {
+    const grid = document.getElementById("cls-images-preview-grid");
+    if (!grid) return;
+
+    if (!Array.isArray(savedImages) || savedImages.length === 0) {
+        grid.innerHTML = `<div class="col-span-full text-xs text-slate-500 italic">Không có hình ảnh kết quả CLS đính kèm.</div>`;
+        return;
+    }
+
+    grid.innerHTML = savedImages.map((img, idx) => `
+        <div class="p-2.5 rounded-xl bg-white border border-sky-200 flex items-center gap-3 shadow-2xs">
+            <img src="${img.duong_dan_anh_cls}" alt="Ảnh kết quả CLS #${idx + 1}"
+                 class="w-20 h-20 object-cover rounded-lg border border-slate-200 shrink-0"/>
+            <div class="flex-1 min-w-0">
+                <div class="text-[10px] font-bold text-sky-700 uppercase">Ảnh kết quả #${idx + 1}</div>
+                <div class="text-xs font-semibold text-slate-800 mt-0.5 break-words">${img.ghi_chu_anh || "Ảnh kết quả CLS"}</div>
+                ${img.thoi_gian_tai_len ? `<div class="text-[10px] text-slate-400 mt-0.5">${String(img.thoi_gian_tai_len).substring(0, 16)}</div>` : ""}
+            </div>
+        </div>
+    `).join("");
+}
+
 function populateClsFormByRecord(cd) {
     currentClsOrder = cd;
     selectedClsImages = [];
-    renderClsImagesPreviewGrid();
 
     const isDone = cd.trang_thai_thuc_hien === "DaCoKetQua";
 
@@ -1887,15 +2142,49 @@ function populateClsFormByRecord(cd) {
         cd.trang_thai_nop_tien === "DaNop" ? "Đã thu tại P104" : "Chờ đóng phí";
 
     document.getElementById("cls-ma-chi-dinh").value = cd.ma_chi_dinh_cls;
-    document.getElementById("cls-ket-qua-text").value = cd.ket_qua_cls || "";
-    document.getElementById("cls-ai-note").value = cd.ai_phan_tich_cls || "";
 
-    document.getElementById("cls-selected-order-label").textContent =
-        `Đang thực hiện (#${cd.ma_chi_dinh_cls}): ${cd.ten_dich_vu_cls} • Bệnh nhân: ${cd.ho_ten} • Xong đủ các dịch vụ CLS sẽ đẩy về Phòng ${cd.phong_bac_si || "P102"}`;
+    const ketQuaInput = document.getElementById("cls-ket-qua-text");
+    if (ketQuaInput) {
+        ketQuaInput.value = cd.ket_qua_cls || "";
+        ketQuaInput.disabled = isDone;
+        ketQuaInput.classList.toggle("bg-slate-100", isDone);
+        ketQuaInput.classList.toggle("cursor-not-allowed", isDone);
+    }
+
+    const clsForm = document.getElementById("staff-cls-form");
+    const fileInput = clsForm ? clsForm.querySelector('input[type="file"]') : null;
+    if (fileInput) {
+        fileInput.value = "";
+        fileInput.disabled = isDone;
+        fileInput.classList.toggle("hidden", isDone);
+        const labelSpan = fileInput.previousElementSibling;
+        if (labelSpan) {
+            labelSpan.textContent = isDone
+                ? "Hình ảnh kết quả CLS đã lưu:"
+                : "Đính kèm nhiều ảnh kết quả CLS:";
+        }
+    }
+
+    const submitBtn = clsForm ? clsForm.querySelector('button[type="submit"]') : null;
+    if (submitBtn) {
+        submitBtn.classList.toggle("hidden", isDone);
+    }
+
+    document.getElementById("cls-readonly-banner")?.remove();
+
+    if (isDone) {
+        renderSavedClsImagesReadOnly(cd.danh_sach_anh || []);
+    } else {
+        renderClsImagesPreviewGrid();
+    }
+
+    document.getElementById("cls-selected-order-label").textContent = isDone
+        ? `Đang xem kết quả (#${cd.ma_chi_dinh_cls}): ${cd.ten_dich_vu_cls} • Bệnh nhân: ${cd.ho_ten}`
+        : `Đang thực hiện (#${cd.ma_chi_dinh_cls}): ${cd.ten_dich_vu_cls} • Bệnh nhân: ${cd.ho_ten} • Xong đủ các dịch vụ CLS sẽ đẩy về Phòng ${cd.phong_bac_si || "P102"}`;
 }
 
 function reAnnounceCurrentClsPatient() {
-    // Đã tắt thanh thông báo gọi loa theo yêu cầu
+    // Đã tắt thanh thông báo gọi loa
 }
 
 function handleSelectMultipleClsImages(event) {
@@ -1950,6 +2239,15 @@ function renderClsImagesPreviewGrid() {
 
 async function submitClsResult(event) {
     event.preventDefault();
+    if (currentClsOrder && currentClsOrder.trang_thai_thuc_hien === "DaCoKetQua") {
+        showStaffNoticeModal(
+            "Chỉ Được Xem",
+            "Chỉ định Cận lâm sàng này đã có kết quả, không thể chỉnh sửa lại!",
+            true
+        );
+        return;
+    }
+
     const maChiDinh = document.getElementById("cls-ma-chi-dinh").value.trim();
     if (!maChiDinh) {
         showStaffNoticeModal("Chưa Chọn Chỉ Định CLS", "Vui lòng chọn một bệnh nhân từ Danh sách Cận lâm sàng trước!", true);
@@ -1961,7 +2259,6 @@ async function submitClsResult(event) {
         ma_chi_dinh_cls: maChiDinh,
         ma_nhan_vien: user ? (user.ma_nhan_vien || user.ma_nguoi_dung) : "NV26112008",
         ket_qua_cls: document.getElementById("cls-ket-qua-text").value.trim(),
-        ai_phan_tich_cls: document.getElementById("cls-ai-note").value.trim(),
         images: selectedClsImages
     };
 

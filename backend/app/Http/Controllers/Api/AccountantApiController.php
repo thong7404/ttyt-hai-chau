@@ -95,6 +95,7 @@ class AccountantApiController extends Controller
                     'bn.stk_ngan_hang',
                     'nd_bn.vneid',
                     'nd_bn.ho_ten as ten_benh_nhan',
+                    'nd_bn.email as email_benh_nhan',
                     'nd_bn.so_dien_thoai'
                 )
                 ->get();
@@ -124,6 +125,7 @@ class AccountantApiController extends Controller
                     'bn.stk_ngan_hang',
                     'nd_bn.vneid',
                     'nd_bn.ho_ten as ten_benh_nhan',
+                    'nd_bn.email as email_benh_nhan',
                     'nd_bn.so_dien_thoai'
                 )
                 ->get();
@@ -145,7 +147,7 @@ class AccountantApiController extends Controller
     }
 
     /**
-     * 2. THU PHÍ DỊCH VỤ CẬN LÂM SÀNG (ĐỢT 1) -> ĐẨY SANG PHÒNG CLS
+     * 2. THU PHÍ DỊCH VỤ CẬN LÂM SÀNG (ĐỢT 1) -> ĐẨY SANG PHÒNG CLS & GỬI HÓA ĐƠN VỀ GMAIL BN
      */
     public function collectClsPayment(Request $request)
     {
@@ -167,11 +169,13 @@ class AccountantApiController extends Controller
             } elseif ($maHoSo !== '') {
                 $query->where('cd.ma_ho_so_kham', $maHoSo);
             } else {
+                DB::rollBack();
                 return response()->json(['status' => 'error', 'message' => 'Thiếu mã chỉ định CLS hoặc mã hồ sơ khám!'], 400);
             }
 
             $unpaidList = $query->select('cd.*', 'dm.ten_dich_vu_cls', 'dm.don_gia_cls')->get();
             if ($unpaidList->isEmpty()) {
+                DB::rollBack();
                 return response()->json(['status' => 'error', 'message' => 'Chỉ định CLS này đã được thu phí trước đó!'], 400);
             }
 
@@ -250,10 +254,16 @@ class AccountantApiController extends Controller
 
             DB::commit();
 
+            // Tự động gửi hóa đơn CLS về Gmail bệnh nhân qua NotificationApiController
+            $mailResult = (new NotificationApiController())->sendPaymentInvoiceEmail($maHoaDon);
+
             return response()->json([
                 'status'     => 'success',
                 'ma_hoa_don' => $maHoaDon,
-                'message'    => "Đã xác nhận thu phí Cận lâm sàng (Mã hóa đơn: #{$maHoaDon}) và chuyển bệnh nhân sang Phòng Cận lâm sàng!"
+                'email_sent' => $mailResult['email_sent'],
+                'email'      => $mailResult['email'],
+                'email_note' => $mailResult['note'],
+                'message'    => "Đã xác nhận thu phí Cận lâm sàng (Mã hóa đơn: #{$maHoaDon}) và chuyển bệnh nhân sang Phòng Cận lâm sàng! " . $mailResult['note']
             ]);
         } catch (\Throwable $e) {
             DB::rollBack();
@@ -262,7 +272,7 @@ class AccountantApiController extends Controller
     }
 
     /**
-     * 3. THU VIỆN PHÍ KHÁM LÂM SÀNG & ĐƠN THUỐC (ĐỢT 2) -> MỞ KHÓA QUẦY DƯỢC P105
+     * 3. THU VIỆN PHÍ KHÁM LÂM SÀNG & ĐƠN THUỐC (ĐỢT 2) -> MỞ KHÓA QUẦY DƯỢC P105 & GỬI HÓA ĐƠN VỀ GMAIL BN
      */
     public function collectInvoicePayment(Request $request)
     {
@@ -276,6 +286,7 @@ class AccountantApiController extends Controller
         try {
             $hoaDon = DB::table('HOA_DON_VIEN_PHI')->where('ma_hoa_don', $maHoaDon)->first();
             if (!$hoaDon) {
+                DB::rollBack();
                 return response()->json(['status' => 'error', 'message' => 'Không tìm thấy hóa đơn viện phí!'], 404);
             }
 
@@ -311,9 +322,16 @@ class AccountantApiController extends Controller
 
             DB::commit();
 
+            // Tự động gửi hóa đơn Phí khám & Thuốc về Gmail bệnh nhân qua NotificationApiController
+            $mailResult = (new NotificationApiController())->sendPaymentInvoiceEmail($maHoaDon);
+
             return response()->json([
-                'status'  => 'success',
-                'message' => "Đã xác nhận thu viện phí Hóa đơn #{$maHoaDon} ({$phuongThuc}) và mở khóa cấp phát thuốc tại Quầy Dược P105!"
+                'status'     => 'success',
+                'ma_hoa_don' => $maHoaDon,
+                'email_sent' => $mailResult['email_sent'],
+                'email'      => $mailResult['email'],
+                'email_note' => $mailResult['note'],
+                'message'    => "Đã xác nhận thu viện phí Hóa đơn #{$maHoaDon} ({$phuongThuc}) và mở khóa cấp phát thuốc tại Quầy Dược P105! " . $mailResult['note']
             ]);
         } catch (\Throwable $e) {
             DB::rollBack();

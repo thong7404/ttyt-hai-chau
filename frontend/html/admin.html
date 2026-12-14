@@ -8,6 +8,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
     <script src="https://cdn.tailwindcss.com?plugins=forms"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="../js/api-config.js"></script>
     <link rel="stylesheet" href="../css/index.css"/>
     <style>
@@ -72,7 +73,7 @@
             </div>
         </div>
 
-        <!-- Danh mục Menu dọc bên trái (6 Chức năng) -->
+        <!-- Danh mục Menu dọc bên trái (7 Chức năng) -->
         <div class="px-4 pt-4 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             Menu Điều Khiển Chính
         </div>
@@ -123,6 +124,15 @@
                 <span id="side-badge-meds" class="px-2 py-0.5 rounded-full bg-slate-700 text-slate-200 text-[10px]">0</span>
             </button>
 
+            <button type="button" id="side-btn-dept-mapping" onclick="switchAdminSection('dept-mapping')"
+                    class="w-full px-3.5 py-3 rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white flex items-center justify-between transition">
+                <div class="flex items-center gap-3">
+                    <span class="material-symbols-outlined text-lg">tune</span>
+                    <span>Phân quyền CLS & Thuốc</span>
+                </div>
+                <span id="side-badge-dept-mapping" class="px-2 py-0.5 rounded-full bg-slate-700 text-slate-200 text-[10px]">0</span>
+            </button>
+
             <button type="button" id="side-btn-records" onclick="switchAdminSection('records')"
                     class="w-full px-3.5 py-3 rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white flex items-center justify-between transition">
                 <div class="flex items-center gap-3">
@@ -153,73 +163,261 @@
     <!-- ========================================================================= -->
     <main class="flex-1 h-full overflow-y-auto p-6 lg:p-8 space-y-6">
 
-        <!-- SECTION 1: TỔNG QUAN & THỐNG KÊ HỆ THỐNG -->
+        <!-- SECTION 1: TỔNG QUAN & THỐNG KÊ HỆ THỐNG (THEO TUẦN / THÁNG / TOÀN BỘ) -->
         <section id="admin-sec-overview" class="space-y-6">
-            <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-4">
-                <div>
-                    <h2 class="font-heading text-2xl font-extrabold text-slate-800">Tổng Quan Hoạt Động Trung Tâm Y Tế</h2>
+            <!-- Thanh tiêu đề & Bộ lọc kỳ thống kê -->
+            <div class="bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                        <h2 class="font-heading text-2xl font-extrabold text-slate-800">Tổng Quan & Thống Kê Trung Tâm Y Tế</h2>
+                        <p id="stat-period-label" class="text-xs font-bold text-teal-700 mt-1">Đang tải dữ liệu thống kê...</p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <!-- Chuyển chế độ Tuần / Tháng / Toàn bộ -->
+                        <div class="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold">
+                            <button type="button" id="stat-mode-week" onclick="setAdminStatsMode('week')"
+                                    class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 transition">
+                                Theo Tuần
+                            </button>
+                            <button type="button" id="stat-mode-month" onclick="setAdminStatsMode('month')"
+                                    class="px-3.5 py-1.5 rounded-lg bg-teal-600 text-white shadow-xs transition">
+                                Theo Tháng
+                            </button>
+                            <button type="button" id="stat-mode-all" onclick="setAdminStatsMode('all')"
+                                    class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 transition">
+                                Toàn bộ
+                            </button>
+                        </div>
+
+                        <!-- Điều hướng Tuần trước / Tháng trước - Chọn ngày - Hiện tại -->
+                        <div id="stat-nav-controls" class="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                            <button type="button" onclick="shiftAdminStatsPeriod(-1)"
+                                    class="px-2.5 py-1.5 rounded-lg hover:bg-white font-bold text-slate-700 flex items-center gap-0.5 transition">
+                                <span class="material-symbols-outlined text-base">chevron_left</span>
+                                <span>Trước</span>
+                            </button>
+                            <input id="stat-ref-date" type="date" onchange="onAdminStatsDatePicked(this.value)"
+                                   class="h-8 px-2 rounded-lg border-slate-300 bg-white text-xs font-bold text-slate-800"/>
+                            <button type="button" onclick="shiftAdminStatsPeriod(1)"
+                                    class="px-2.5 py-1.5 rounded-lg hover:bg-white font-bold text-slate-700 flex items-center gap-0.5 transition">
+                                <span>Sau</span>
+                                <span class="material-symbols-outlined text-base">chevron_right</span>
+                            </button>
+                            <button type="button" onclick="resetAdminStatsToday()"
+                                    class="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white font-bold transition">
+                                Hiện tại
+                            </button>
+                        </div>
+
+                        <button type="button" onclick="exportAdminStatisticsExcel()"
+                                class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition">
+                            <span class="material-symbols-outlined text-base">table_view</span>
+                            <span>Xuất Excel</span>
+                        </button>
+                    </div>
                 </div>
             </div>
 
-            <!-- 6 Thẻ KPI Thống kê -->
+            <!-- 6 Thẻ KPI Tổng Hợp Trong Kỳ -->
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between">
+                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
                     <div>
-                        <span class="text-xs font-bold text-slate-500 uppercase">Tổng Hồ sơ Bệnh nhân</span>
-                        <div id="stat-total-patients" class="font-heading text-3xl font-extrabold text-teal-600 mt-1">0</div>
+                        <span class="text-xs font-bold text-slate-500 uppercase">Doanh Thu Đã Thu (Trong Kỳ)</span>
+                        <div id="stat-total-revenue" class="font-heading text-2xl font-extrabold text-rose-600 mt-1">0đ</div>
+                        <p id="stat-revenue-sub" class="text-[11px] text-slate-500 font-semibold mt-1">BHYT: 0đ • BN trả: 0đ</p>
                     </div>
-                    <div class="w-12 h-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center">
-                        <span class="material-symbols-outlined text-2xl">personal_injury</span>
-                    </div>
-                </div>
-
-                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between">
-                    <div>
-                        <span class="text-xs font-bold text-slate-500 uppercase">Đội ngũ Y Bác sĩ & Nhân sự</span>
-                        <div id="stat-total-staff" class="font-heading text-3xl font-extrabold text-sky-600 mt-1">0</div>
-                    </div>
-                    <div class="w-12 h-12 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center">
-                        <span class="material-symbols-outlined text-2xl">medical_information</span>
-                    </div>
-                </div>
-
-                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between">
-                    <div>
-                        <span class="text-xs font-bold text-slate-500 uppercase">Tổng Hồ sơ Bệnh án</span>
-                        <div id="stat-total-records" class="font-heading text-3xl font-extrabold text-emerald-600 mt-1">0</div>
-                    </div>
-                    <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                        <span class="material-symbols-outlined text-2xl">folder_shared</span>
-                    </div>
-                </div>
-
-                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between">
-                    <div>
-                        <span class="text-xs font-bold text-slate-500 uppercase">Lịch hẹn Khám trực tuyến</span>
-                        <div id="stat-total-bookings" class="font-heading text-3xl font-extrabold text-amber-600 mt-1">0</div>
-                    </div>
-                    <div class="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                        <span class="material-symbols-outlined text-2xl">event_available</span>
-                    </div>
-                </div>
-
-                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between">
-                    <div>
-                        <span class="text-xs font-bold text-slate-500 uppercase">Tổng Thu Viện phí (Đã thu)</span>
-                        <div id="stat-total-revenue" class="font-heading text-2xl font-extrabold text-rose-500 mt-1">0đ</div>
-                    </div>
-                    <div class="w-12 h-12 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center">
+                    <div class="w-12 h-12 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center shrink-0">
                         <span class="material-symbols-outlined text-2xl">payments</span>
                     </div>
                 </div>
 
-                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between">
+                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
                     <div>
-                        <span class="text-xs font-bold text-slate-500 uppercase">Phiên Tư vấn Trợ lý AI</span>
-                        <div id="stat-total-ai" class="font-heading text-3xl font-extrabold text-indigo-600 mt-1">0</div>
+                        <span class="text-xs font-bold text-slate-500 uppercase">Lượt Khám & Bệnh Nhân</span>
+                        <div id="stat-total-records" class="font-heading text-3xl font-extrabold text-emerald-600 mt-1">0</div>
+                        <p id="stat-records-sub" class="text-[11px] text-slate-500 font-semibold mt-1">0 bệnh nhân • 0 hoàn tất</p>
                     </div>
-                    <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                    <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-2xl">folder_shared</span>
+                    </div>
+                </div>
+
+                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
+                    <div>
+                        <span class="text-xs font-bold text-slate-500 uppercase">Lịch Hẹn Đặt Khám</span>
+                        <div id="stat-total-bookings" class="font-heading text-3xl font-extrabold text-amber-600 mt-1">0</div>
+                        <p id="stat-bookings-sub" class="text-[11px] text-slate-500 font-semibold mt-1">Đã tiếp nhận: 0 • Hủy: 0</p>
+                    </div>
+                    <div class="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-2xl">event_available</span>
+                    </div>
+                </div>
+
+                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
+                    <div>
+                        <span class="text-xs font-bold text-slate-500 uppercase">Thuốc Đã Kê & Xuất Kho</span>
+                        <div id="stat-total-meds-used" class="font-heading text-2xl font-extrabold text-teal-600 mt-1">0 đơn vị</div>
+                        <p id="stat-meds-sub" class="text-[11px] text-slate-500 font-semibold mt-1">0 đơn thuốc • 0đ giá trị</p>
+                    </div>
+                    <div class="w-12 h-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-2xl">medication</span>
+                    </div>
+                </div>
+
+                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
+                    <div>
+                        <span class="text-xs font-bold text-slate-500 uppercase">Quy Mô Hệ Thống</span>
+                        <div class="font-heading text-2xl font-extrabold text-sky-600 mt-1">
+                            <span id="stat-total-patients">0</span> BN / <span id="stat-total-staff">0</span> NS
+                        </div>
+                        <p id="stat-unpaid-sub" class="text-[11px] text-amber-700 font-semibold mt-1">Chưa thu trong kỳ: 0đ</p>
+                    </div>
+                    <div class="w-12 h-12 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-2xl">medical_information</span>
+                    </div>
+                </div>
+
+                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
+                    <div>
+                        <span class="text-xs font-bold text-slate-500 uppercase">Cận Lâm Sàng & Tư Vấn AI</span>
+                        <div id="stat-total-ai" class="font-heading text-3xl font-extrabold text-indigo-600 mt-1">0</div>
+                        <p id="stat-cls-sub" class="text-[11px] text-slate-500 font-semibold mt-1">Chỉ định CLS: 0 lượt</p>
+                    </div>
+                    <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
                         <span class="material-symbols-outlined text-2xl">smart_toy</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 4 Thẻ Xếp Hạng Dẫn Đầu (Top 1 Highlights) -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+                <div class="p-4 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white shadow-sm space-y-1">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-teal-100 flex items-center gap-1">
+                        <span class="material-symbols-outlined text-sm">workspace_premium</span>
+                        <span>Khoa Nhiều Bệnh Nhân Nhất</span>
+                    </div>
+                    <div id="hl-top-patient-dept-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
+                    <div id="hl-top-patient-dept-meta" class="text-[11px] text-teal-50 font-semibold">--</div>
+                </div>
+
+                <div class="p-4 rounded-2xl bg-gradient-to-br from-sky-600 to-indigo-600 text-white shadow-sm space-y-1">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-sky-100 flex items-center gap-1">
+                        <span class="material-symbols-outlined text-sm">calendar_clock</span>
+                        <span>Khoa Đặt Lịch Nhiều Nhất</span>
+                    </div>
+                    <div id="hl-top-booking-dept-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
+                    <div id="hl-top-booking-dept-meta" class="text-[11px] text-sky-50 font-semibold">--</div>
+                </div>
+
+                <div class="p-4 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-sm space-y-1">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-amber-100 flex items-center gap-1">
+                        <span class="material-symbols-outlined text-sm">vaccines</span>
+                        <span>Thuốc Dùng Nhiều Nhất</span>
+                    </div>
+                    <div id="hl-top-med-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
+                    <div id="hl-top-med-meta" class="text-[11px] text-amber-50 font-semibold">--</div>
+                </div>
+
+                <div class="p-4 rounded-2xl bg-gradient-to-br from-purple-600 to-fuchsia-600 text-white shadow-sm space-y-1">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-purple-100 flex items-center gap-1">
+                        <span class="material-symbols-outlined text-sm">biotech</span>
+                        <span>Dịch Vụ CLS Phổ Biến Nhất</span>
+                    </div>
+                    <div id="hl-top-cls-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
+                    <div id="hl-top-cls-meta" class="text-[11px] text-purple-50 font-semibold">--</div>
+                </div>
+            </div>
+
+            <!-- Hàng Biểu Đồ 1: Doanh Thu & Lượt Khám Theo Thời Gian + Cơ Cấu Doanh Thu -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div class="lg:col-span-8 bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h3 class="font-heading font-bold text-base text-slate-800">Biểu Đồ Doanh Thu & Lượt Khám Bệnh</h3>
+                            <p class="text-[11px] text-slate-500">So sánh tổng tiền thu được (VNĐ) và lưu lượng khám chữa bệnh theo từng mốc thời gian</p>
+                        </div>
+                        <div class="flex items-center gap-3 text-[11px] font-bold">
+                            <span id="stat-dot1-pill" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700">Đợt 1 (CLS): 0đ</span>
+                            <span id="stat-dot2-pill" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700">Đợt 2 (Khám & Thuốc): 0đ</span>
+                        </div>
+                    </div>
+                    <div class="h-72">
+                        <canvas id="chart-revenue-timeline"></canvas>
+                    </div>
+                </div>
+
+                <div class="lg:col-span-4 bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-3">
+                    <div>
+                        <h3 class="font-heading font-bold text-base text-slate-800">Cơ Cấu Doanh Thu Viện Phí</h3>
+                        <p class="text-[11px] text-slate-500">Tỷ trọng BHYT chi trả (80%) & phương thức thanh toán</p>
+                    </div>
+                    <div class="h-52">
+                        <canvas id="chart-revenue-breakdown"></canvas>
+                    </div>
+                    <div id="stat-payment-methods-list" class="pt-2 border-t border-slate-100 space-y-1.5 text-xs"></div>
+                </div>
+            </div>
+
+            <!-- Hàng Biểu Đồ 2: Chuyên Khoa & Top Thuốc -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div class="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-3">
+                    <div>
+                        <h3 class="font-heading font-bold text-base text-slate-800">Thống Kê Chuyên Khoa: Lượt Khám & Đặt Lịch</h3>
+                        <p class="text-[11px] text-slate-500">Xếp hạng chuyên khoa có nhiều bệnh nhân khám và được đăng ký lịch hẹn nhiều nhất</p>
+                    </div>
+                    <div class="h-72">
+                        <canvas id="chart-dept-ranking"></canvas>
+                    </div>
+                </div>
+
+                <div class="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-3">
+                    <div>
+                        <h3 class="font-heading font-bold text-base text-slate-800">Top 10 Thuốc Được Sử Dụng Nhiều Nhất</h3>
+                        <p class="text-[11px] text-slate-500">Tổng số đơn vị thuốc (Viên/Gói/Chai/Lọ) được kê đơn trong kỳ</p>
+                    </div>
+                    <div class="h-72">
+                        <canvas id="chart-top-medicines"></canvas>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bảng Chi Tiết Xếp Hạng Chuyên Khoa & Top Thuốc -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div class="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-3">
+                    <h3 class="font-heading font-bold text-base text-teal-800">Bảng Xếp Hạng Theo Chuyên Khoa</h3>
+                    <div class="overflow-x-auto max-h-80 overflow-y-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead class="sticky top-0 bg-slate-100 z-10">
+                                <tr class="text-slate-700 uppercase font-bold border-b border-slate-200">
+                                    <th class="p-2.5">#</th>
+                                    <th class="p-2.5">Chuyên khoa</th>
+                                    <th class="p-2.5 text-center">Lượt khám</th>
+                                    <th class="p-2.5 text-center">Bệnh nhân</th>
+                                    <th class="p-2.5 text-center">Đặt lịch</th>
+                                    <th class="p-2.5 text-right">Doanh thu</th>
+                                </tr>
+                            </thead>
+                            <tbody id="stat-dept-ranking-tbody" class="divide-y divide-slate-200"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-3">
+                    <h3 class="font-heading font-bold text-base text-amber-700">Chi Tiết Thuốc Dùng Nhiều Nhất</h3>
+                    <div class="overflow-x-auto max-h-80 overflow-y-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead class="sticky top-0 bg-slate-100 z-10">
+                                <tr class="text-slate-700 uppercase font-bold border-b border-slate-200">
+                                    <th class="p-2.5">#</th>
+                                    <th class="p-2.5">Tên thuốc</th>
+                                    <th class="p-2.5 text-center">Số đơn</th>
+                                    <th class="p-2.5 text-right">SL dùng</th>
+                                    <th class="p-2.5 text-right">Giá trị</th>
+                                </tr>
+                            </thead>
+                            <tbody id="stat-top-meds-tbody" class="divide-y divide-slate-200"></tbody>
+                        </table>
                     </div>
                 </div>
             </div>
@@ -482,7 +680,91 @@
             </div>
         </section>
 
-        <!-- SECTION 6: GIÁM SÁT HỒ SƠ BỆNH ÁN & VIỆN PHÍ -->
+        <!-- SECTION 6: PHÂN QUYỀN DỊCH VỤ CẬN LÂM SÀNG & THUỐC THEO CHUYÊN KHOA -->
+        <section id="admin-sec-dept-mapping" class="hidden space-y-6">
+            <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+                <div>
+                    <h2 class="font-heading text-2xl font-extrabold text-slate-800">Phân Quyền Cận Lâm Sàng & Thuốc Theo Chuyên Khoa</h2>
+                    <p class="text-xs text-slate-500 mt-0.5">
+                        Cấu hình trực tiếp dịch vụ Cận lâm sàng (<code class="font-mono text-indigo-700">KHOA_DICH_VU_CLS</code>) và loại thuốc (<code class="font-mono text-emerald-700">KHOA_THUOC</code>) mà Bác sĩ thuộc từng chuyên khoa được phép chỉ định / kê đơn.
+                    </p>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <!-- Cột trái: Danh sách chuyên khoa -->
+                <div class="lg:col-span-4 bg-white rounded-2xl p-4 border border-slate-200 card-shadow space-y-3">
+                    <div class="relative">
+                        <span class="material-symbols-outlined text-slate-400 text-base absolute left-3 top-2">search</span>
+                        <input id="dm-dept-search" type="text" oninput="renderDeptMappingSidebar()"
+                               placeholder="Tìm tên chuyên khoa, mã khoa..."
+                               class="w-full h-9 pl-9 pr-3 rounded-xl border-slate-300 text-xs bg-slate-50 focus:bg-white focus:border-teal-600"/>
+                    </div>
+                    <div id="dm-dept-list" class="space-y-2 max-h-[580px] overflow-y-auto pr-1">
+                        <div class="p-6 text-center text-xs text-slate-400">Đang tải danh sách chuyên khoa...</div>
+                    </div>
+                </div>
+
+                <!-- Cột phải: Bảng tích chọn CLS & Thuốc của khoa đang chọn -->
+                <div class="lg:col-span-8 bg-white rounded-2xl p-5 border border-slate-200 card-shadow space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                        <div>
+                            <div id="dm-selected-dept-code" class="text-[11px] font-bold text-teal-700 uppercase tracking-wider">CHUYÊN KHOA</div>
+                            <h3 id="dm-selected-dept-name" class="font-heading font-extrabold text-lg text-slate-900">Chọn một chuyên khoa</h3>
+                        </div>
+
+                        <div class="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs">
+                            <button type="button" id="dm-tab-cls" onclick="switchMappingSubTab('CLS')"
+                                    class="px-3.5 py-1.5 rounded-lg font-bold bg-teal-600 text-white flex items-center gap-1.5 transition">
+                                <span class="material-symbols-outlined text-sm">biotech</span>
+                                <span>Cận lâm sàng</span>
+                                <span id="dm-count-cls-tab" class="px-1.5 py-0.2 rounded-full bg-white/25 text-white text-[10px]">0</span>
+                            </button>
+                            <button type="button" id="dm-tab-med" onclick="switchMappingSubTab('MED')"
+                                    class="px-3.5 py-1.5 rounded-lg font-bold text-slate-600 hover:text-teal-700 flex items-center gap-1.5 transition">
+                                <span class="material-symbols-outlined text-sm">medication</span>
+                                <span>Danh mục Thuốc</span>
+                                <span id="dm-count-med-tab" class="px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700 text-[10px]">0</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                        <div class="relative flex-1 min-w-[220px]">
+                            <span class="material-symbols-outlined text-slate-400 text-base absolute left-3 top-2">search</span>
+                            <input id="dm-item-search" type="text" oninput="renderDeptMappingItemsGrid()"
+                                   placeholder="Tìm theo tên dịch vụ CLS, mã, tên thuốc hoặc hoạt chất..."
+                                   class="w-full h-9 pl-9 pr-3 rounded-xl border-slate-300 bg-slate-50 focus:bg-white text-xs focus:border-teal-600"/>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="toggleAllVisibleMappingItems(true)"
+                                    class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-800 hover:text-white border border-teal-200 font-bold text-xs transition">
+                                Chọn tất cả
+                            </button>
+                            <button type="button" onclick="toggleAllVisibleMappingItems(false)"
+                                    class="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold text-xs transition">
+                                Bỏ chọn hết
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="dm-items-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[430px] overflow-y-auto pr-1"></div>
+
+                    <div class="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                        <div id="dm-dirty-hint" class="text-xs font-semibold text-slate-500">
+                            Thay đổi sẽ áp dụng ngay trên trang Bác sĩ sau khi bấm Lưu.
+                        </div>
+                        <button type="button" id="dm-btn-save" onclick="saveActiveDepartmentMapping()"
+                                class="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-sm transition">
+                            <span class="material-symbols-outlined text-base">save</span>
+                            <span id="dm-btn-save-label">Lưu phân quyền Cận lâm sàng</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- SECTION 7: GIÁM SÁT HỒ SƠ BỆNH ÁN & VIỆN PHÍ -->
         <section id="admin-sec-records" class="hidden space-y-6">
             <div class="border-b border-slate-200 pb-4">
                 <h2 class="font-heading text-2xl font-extrabold text-slate-800">Giám Sát Hồ Sơ Bệnh Án & Hóa Đơn Viện Phí</h2>
@@ -576,7 +858,7 @@
 
                 <div class="flex justify-end gap-2 pt-3 border-t border-slate-200">
                     <button type="button" onclick="closeUserModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold">Hủy</button>
-                    <button type="submit" class="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-xs">💾 Lưu Tài Khoản</button>
+                    <button type="submit" class="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-xs">Lưu Tài Khoản</button>
                 </div>
             </form>
         </div>

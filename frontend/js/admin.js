@@ -8,6 +8,25 @@ let adminRoleFilter = "ALL";
 let selectedStaffSet = new Set();
 let staffDefaultRoomMap = {};
 
+// Biến điều khiển Phân quyền Khoa - CLS & Thuốc (KHOA_DICH_VU_CLS, KHOA_THUOC)
+let activeMappingMaKhoa = null;
+let activeMappingSubTab = "CLS"; // 'CLS' | 'MED'
+let mappingSelectedClsSet = new Set();
+let mappingSelectedMedSet = new Set();
+let mappingDirtyCls = false;
+let mappingDirtyMed = false;
+
+// Biến điều khiển Thống kê theo Tuần / Tháng / Toàn bộ & Biểu đồ Chart.js
+let adminStatsMode = "month"; // 'week' | 'month' | 'all'
+let adminStatsRefDate = "";
+let cachedAdminStats = null;
+let adminCharts = {
+    revenueTimeline: null,
+    revenueBreakdown: null,
+    deptRanking: null,
+    topMedicines: null
+};
+
 function getCurrentUser() {
     try {
         const raw = localStorage.getItem("current_user");
@@ -15,6 +34,22 @@ function getCurrentUser() {
     } catch (e) {
         return null;
     }
+}
+
+function normalizeAdminSearchText(str) {
+    return String(str || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .toLowerCase()
+        .trim();
+}
+
+function escapeAdminHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = String(str ?? "");
+    return div.innerHTML;
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -28,6 +63,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("admin-sidebar-name").textContent = user.ho_ten || "Quản trị viên Hệ thống";
     document.getElementById("admin-sidebar-email").textContent = user.email || "admin@ttythaichau.vn";
 
+    adminStatsRefDate = formatYmdDate(new Date());
     initSmartScheduleMatrixUI();
     loadAdminOverviewData();
 });
@@ -39,7 +75,7 @@ function logoutAdmin() {
 }
 
 function switchAdminSection(sectionName) {
-    const sections = ["overview", "users", "departments", "schedules", "catalogs", "records"];
+    const sections = ["overview", "users", "departments", "schedules", "catalogs", "dept-mapping", "records"];
     sections.forEach(sec => {
         const panel = document.getElementById(`admin-sec-${sec}`);
         const btn = document.getElementById(`side-btn-${sec}`);
@@ -52,6 +88,12 @@ function switchAdminSection(sectionName) {
             btn.className = "w-full px-3.5 py-3 rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white flex items-center justify-between transition";
         }
     });
+
+    if (sectionName === "dept-mapping") {
+        renderDeptMappingSection();
+    } else if (sectionName === "overview" && cachedAdminStats) {
+        renderAdminStatisticsDashboard(cachedAdminStats);
+    }
 }
 
 // =========================================================================
@@ -67,15 +109,14 @@ async function loadAdminOverviewData() {
 
         cachedAdminData = data;
 
-        // Cập nhật 6 thẻ KPI
-        document.getElementById("stat-total-patients").textContent = data.stats.tong_benh_nhan;
-        document.getElementById("stat-total-staff").textContent = data.stats.tong_nhan_su;
-        document.getElementById("stat-total-records").textContent = data.stats.tong_ho_so;
-        document.getElementById("stat-total-bookings").textContent = data.stats.tong_lich_hen;
-        document.getElementById("stat-total-revenue").textContent = Number(data.stats.tong_doanh_thu || 0).toLocaleString("vi-VN") + "đ";
-        document.getElementById("stat-total-ai").textContent = data.stats.tong_phien_ai;
+        // Cập nhật quy mô hệ thống tổng thể (Bệnh nhân / Nhân sự)
+        const totalPatientsEl = document.getElementById("stat-total-patients");
+        if (totalPatientsEl) totalPatientsEl.textContent = data.stats.tong_benh_nhan;
 
-        // Cập nhật số lượng trên Sidebar (6 mục)
+        const totalStaffEl = document.getElementById("stat-total-staff");
+        if (totalStaffEl) totalStaffEl.textContent = data.stats.tong_nhan_su;
+
+        // Cập nhật số lượng trên Sidebar (7 mục)
         const usersBadge = document.getElementById("side-badge-users");
         if (usersBadge) usersBadge.textContent = (data.users || []).length;
 
@@ -88,15 +129,30 @@ async function loadAdminOverviewData() {
         const medsBadge = document.getElementById("side-badge-meds");
         if (medsBadge) medsBadge.textContent = (data.medicines || []).length;
 
+        const deptMappingBadge = document.getElementById("side-badge-dept-mapping");
+        if (deptMappingBadge) {
+            deptMappingBadge.textContent = (data.khoa_cls_mappings || []).length + (data.khoa_thuoc_mappings || []).length;
+        }
+
         const recordsBadge = document.getElementById("side-badge-records");
         if (recordsBadge) recordsBadge.textContent = (data.records || []).length;
+
+        // Khởi tạo chọn khoa mặc định cho tab Phân quyền CLS & Thuốc
+        const depts = data.departments || [];
+        if ((!activeMappingMaKhoa || !depts.some(d => String(d.ma_khoa) === String(activeMappingMaKhoa))) && depts.length > 0) {
+            activeMappingMaKhoa = depts[0].ma_khoa;
+        }
+        syncDeptMappingSelectionFromCache();
 
         renderOverviewRecentRecords((data.records || []).slice(0, 8));
         renderUsersTable();
         renderDepartmentsAndRooms();
         renderAdminScheduleMatrix();
         renderCatalogsSection();
+        renderDeptMappingSection();
         renderAllRecordsTable(data.records || []);
+
+        await loadAdminStatistics();
     } catch (error) {
         console.error("Lỗi kết nối Admin API:", error);
     }
@@ -303,23 +359,35 @@ function renderDepartmentsAndRooms() {
     if (!cachedAdminData) return;
 
     const deptList = document.getElementById("admin-departments-list");
-    deptList.innerHTML = cachedAdminData.departments.map(d => `
-        <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs">
-            <div>
-                <span class="px-2 py-0.5 rounded bg-primary/10 text-primary font-bold text-[10px]">Mã Khoa: #${d.ma_khoa}</span>
-                <h4 class="font-bold text-sm text-slate-900 mt-1">${d.ten_khoa}</h4>
-                <p class="text-emerald-700 font-bold mt-0.5">Giá khám: ${Number(d.gia_kham).toLocaleString("vi-VN")}đ</p>
+    deptList.innerHTML = cachedAdminData.departments.map(d => {
+        const clsCnt = (cachedAdminData.khoa_cls_mappings || []).filter(m => String(m.ma_khoa) === String(d.ma_khoa)).length;
+        const medCnt = (cachedAdminData.khoa_thuoc_mappings || []).filter(m => String(m.ma_khoa) === String(d.ma_khoa)).length;
+        return `
+            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs">
+                <div>
+                    <span class="px-2 py-0.5 rounded bg-primary/10 text-primary font-bold text-[10px]">Mã Khoa: #${d.ma_khoa}</span>
+                    <h4 class="font-bold text-sm text-slate-900 mt-1">${d.ten_khoa}</h4>
+                    <p class="text-emerald-700 font-bold mt-0.5">
+                        Giá khám: ${Number(d.gia_kham).toLocaleString("vi-VN")}đ
+                        <span class="text-slate-500 font-semibold ml-1">• ${clsCnt} CLS • ${medCnt} Thuốc</span>
+                    </p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" onclick="openDeptMappingFor('${d.ma_khoa}')"
+                            class="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-600 text-teal-800 hover:text-white border border-teal-200 font-bold text-xs transition"
+                            title="Phân quyền dịch vụ CLS & Thuốc cho khoa này">
+                        CLS / Thuốc
+                    </button>
+                    <button type="button" onclick="editDepartmentById('${d.ma_khoa}')" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-primary font-bold text-xs">
+                        Sửa
+                    </button>
+                    <button type="button" onclick="deleteDepartment('${d.ma_khoa}')" class="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white border border-red-200 font-bold text-xs transition">
+                        Xóa
+                    </button>
+                </div>
             </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-                <button type="button" onclick="editDepartmentById('${d.ma_khoa}')" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-primary font-bold text-xs">
-                    Sửa
-                </button>
-                <button type="button" onclick="deleteDepartment('${d.ma_khoa}')" class="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white border border-red-200 font-bold text-xs transition">
-                    Xóa
-                </button>
-            </div>
-        </div>
-    `).join("");
+        `;
+    }).join("");
 
     const roomDeptSelect = document.getElementById("room-dept-id");
     roomDeptSelect.innerHTML = cachedAdminData.departments.map(d => `<option value="${d.ma_khoa}">${d.ten_khoa}</option>`).join("");
@@ -519,25 +587,25 @@ function initSmartScheduleMatrixUI() {
                 <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-[11px] font-semibold text-slate-600 mr-1">Gán mẫu nhanh:</span>
                     <button type="button" onclick="applyBulkPatternToSelected('OFFICE_T2_T6')" class="px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] shadow-sm transition">
-                        ☀️🌇 Hành chính (S+C T2–T6)
+                        Hành chính (S+C T2–T6)
                     </button>
                     <button type="button" onclick="applyBulkPatternToSelected('MORNING_T2_T7')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition">
-                        ☀️ Chuyên Sáng (T2–T7)
+                        Chuyên Sáng (T2–T7)
                     </button>
                     <button type="button" onclick="applyBulkPatternToSelected('AFTERNOON_T2_T7')" class="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[11px] shadow-sm transition">
-                        🌇 Chuyên Chiều (T2–T7)
+                        Chuyên Chiều (T2–T7)
                     </button>
                     <button type="button" onclick="applyBulkPatternToSelected('NIGHT_246')" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] shadow-sm transition">
-                        🌙 Đêm 2-4-6
+                        Đêm 2-4-6
                     </button>
                     <button type="button" onclick="applyBulkPatternToSelected('NIGHT_357')" class="px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold text-[11px] shadow-sm transition">
-                        🌙 Đêm 3-5-7
+                        Đêm 3-5-7
                     </button>
                     <button type="button" onclick="applyBulkPatternToSelected('FULL_ROTATION')" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shadow-sm transition">
-                        🔄 Xoay ca tự động
+                        Xoay ca tự động
                     </button>
                     <button type="button" onclick="applyBulkPatternToSelected('CLEAR')" class="px-2.5 py-1.5 rounded-lg bg-red-100 hover:bg-red-600 text-red-700 hover:text-white font-bold text-[11px] transition">
-                        🗑️ Xóa ca tuần
+                        Xóa ca tuần
                     </button>
                 </div>
             </div>
@@ -1249,7 +1317,291 @@ async function deleteClsService(id) {
 }
 
 // =========================================================================
-// 6. GIÁM SÁT HỒ SƠ BỆNH ÁN & VIỆN PHÍ
+// 6. PHÂN QUYỀN DỊCH VỤ CLS & THUỐC THEO CHUYÊN KHOA (KHOA_DICH_VU_CLS, KHOA_THUOC)
+// =========================================================================
+function syncDeptMappingSelectionFromCache() {
+    if (!cachedAdminData || !activeMappingMaKhoa) return;
+    mappingSelectedClsSet = new Set(
+        (cachedAdminData.khoa_cls_mappings || [])
+            .filter(m => String(m.ma_khoa) === String(activeMappingMaKhoa))
+            .map(m => String(m.ma_dich_vu_cls))
+    );
+    mappingSelectedMedSet = new Set(
+        (cachedAdminData.khoa_thuoc_mappings || [])
+            .filter(m => String(m.ma_khoa) === String(activeMappingMaKhoa))
+            .map(m => String(m.ma_thuoc))
+    );
+    mappingDirtyCls = false;
+    mappingDirtyMed = false;
+}
+
+function openDeptMappingFor(maKhoa) {
+    activeMappingMaKhoa = maKhoa;
+    syncDeptMappingSelectionFromCache();
+    switchAdminSection("dept-mapping");
+}
+
+function renderDeptMappingSection() {
+    if (!cachedAdminData) return;
+    renderDeptMappingSidebar();
+    updateDeptMappingHeader();
+    renderDeptMappingItemsGrid();
+}
+
+function renderDeptMappingSidebar() {
+    if (!cachedAdminData) return;
+    const container = document.getElementById("dm-dept-list");
+    if (!container) return;
+
+    const q = normalizeAdminSearchText(document.getElementById("dm-dept-search")?.value || "");
+    const depts = (cachedAdminData.departments || []).filter(d => {
+        if (!q) return true;
+        return normalizeAdminSearchText(`${d.ma_khoa} ${d.ten_khoa}`).includes(q);
+    });
+
+    if (depts.length === 0) {
+        container.innerHTML = `<div class="p-4 text-center text-xs text-slate-400">Không tìm thấy chuyên khoa phù hợp.</div>`;
+        return;
+    }
+
+    container.innerHTML = depts.map(d => {
+        const isActive = String(d.ma_khoa) === String(activeMappingMaKhoa);
+        const clsCount = isActive
+            ? mappingSelectedClsSet.size
+            : (cachedAdminData.khoa_cls_mappings || []).filter(m => String(m.ma_khoa) === String(d.ma_khoa)).length;
+        const medCount = isActive
+            ? mappingSelectedMedSet.size
+            : (cachedAdminData.khoa_thuoc_mappings || []).filter(m => String(m.ma_khoa) === String(d.ma_khoa)).length;
+
+        return `
+            <button type="button" onclick="selectMappingDepartment('${escapeAdminHtml(d.ma_khoa)}')"
+                    class="w-full p-3 rounded-xl border text-left transition flex flex-col gap-1.5 ${
+                        isActive
+                            ? "bg-teal-600 text-white border-teal-700 shadow-xs"
+                            : "bg-slate-50/70 hover:bg-teal-50 text-slate-800 border-slate-200"
+                    }">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-xs truncate">${escapeAdminHtml(d.ten_khoa)}</span>
+                    <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        isActive ? "bg-white/20 text-white" : "bg-white text-slate-600 border border-slate-200"
+                    }">${escapeAdminHtml(d.ma_khoa)}</span>
+                </div>
+                <div class="flex items-center gap-2 text-[10.5px] font-semibold">
+                    <span class="px-2 py-0.5 rounded-full ${isActive ? "bg-white/20 text-white" : "bg-indigo-50 text-indigo-700"}">
+                        🔬 ${clsCount} CLS
+                    </span>
+                    <span class="px-2 py-0.5 rounded-full ${isActive ? "bg-white/20 text-white" : "bg-emerald-50 text-emerald-700"}">
+                        💊 ${medCount} Thuốc
+                    </span>
+                </div>
+            </button>
+        `;
+    }).join("");
+}
+
+function selectMappingDepartment(maKhoa) {
+    activeMappingMaKhoa = maKhoa;
+    const itemSearch = document.getElementById("dm-item-search");
+    if (itemSearch) itemSearch.value = "";
+    syncDeptMappingSelectionFromCache();
+    renderDeptMappingSection();
+}
+
+function switchMappingSubTab(tabName) {
+    activeMappingSubTab = tabName;
+    const itemSearch = document.getElementById("dm-item-search");
+    if (itemSearch) itemSearch.value = "";
+    updateDeptMappingHeader();
+    renderDeptMappingItemsGrid();
+}
+
+function updateDeptMappingHeader() {
+    if (!cachedAdminData) return;
+    const dept = (cachedAdminData.departments || []).find(d => String(d.ma_khoa) === String(activeMappingMaKhoa));
+
+    const codeEl = document.getElementById("dm-selected-dept-code");
+    const nameEl = document.getElementById("dm-selected-dept-name");
+    const tabClsBtn = document.getElementById("dm-tab-cls");
+    const tabMedBtn = document.getElementById("dm-tab-med");
+    const clsCountEl = document.getElementById("dm-count-cls-tab");
+    const medCountEl = document.getElementById("dm-count-med-tab");
+    const saveLabelEl = document.getElementById("dm-btn-save-label");
+    const hintEl = document.getElementById("dm-dirty-hint");
+
+    if (codeEl && dept) codeEl.textContent = `MÃ KHOA: #${dept.ma_khoa}`;
+    if (nameEl && dept) nameEl.textContent = dept.ten_khoa;
+    if (clsCountEl) clsCountEl.textContent = mappingSelectedClsSet.size;
+    if (medCountEl) medCountEl.textContent = mappingSelectedMedSet.size;
+
+    if (activeMappingSubTab === "CLS") {
+        if (tabClsBtn) tabClsBtn.className = "px-3.5 py-1.5 rounded-lg font-bold bg-teal-600 text-white flex items-center gap-1.5 transition";
+        if (clsCountEl) clsCountEl.className = "px-1.5 py-0.2 rounded-full bg-white/25 text-white text-[10px]";
+        if (tabMedBtn) tabMedBtn.className = "px-3.5 py-1.5 rounded-lg font-bold text-slate-600 hover:text-teal-700 flex items-center gap-1.5 transition";
+        if (medCountEl) medCountEl.className = "px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700 text-[10px]";
+        if (saveLabelEl) saveLabelEl.textContent = `Lưu phân quyền Cận lâm sàng (${mappingSelectedClsSet.size})`;
+    } else {
+        if (tabMedBtn) tabMedBtn.className = "px-3.5 py-1.5 rounded-lg font-bold bg-teal-600 text-white flex items-center gap-1.5 transition";
+        if (medCountEl) medCountEl.className = "px-1.5 py-0.2 rounded-full bg-white/25 text-white text-[10px]";
+        if (tabClsBtn) tabClsBtn.className = "px-3.5 py-1.5 rounded-lg font-bold text-slate-600 hover:text-teal-700 flex items-center gap-1.5 transition";
+        if (clsCountEl) clsCountEl.className = "px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700 text-[10px]";
+        if (saveLabelEl) saveLabelEl.textContent = `Lưu phân quyền Thuốc (${mappingSelectedMedSet.size})`;
+    }
+
+    const dirty = activeMappingSubTab === "CLS" ? mappingDirtyCls : mappingDirtyMed;
+    if (hintEl) {
+        hintEl.className = dirty ? "text-xs font-bold text-amber-700" : "text-xs font-semibold text-slate-500";
+        hintEl.textContent = dirty
+            ? "● Bạn có thay đổi chưa lưu. Nhấn nút Lưu để cập nhật vào MySQL!"
+            : "Thay đổi sẽ áp dụng ngay trên trang Bác sĩ sau khi bấm Lưu.";
+    }
+}
+
+function getFilteredMappingItems() {
+    if (!cachedAdminData) return [];
+    const q = normalizeAdminSearchText(document.getElementById("dm-item-search")?.value || "");
+
+    if (activeMappingSubTab === "CLS") {
+        return (cachedAdminData.cls_services || []).filter(c => {
+            if (!q) return true;
+            return normalizeAdminSearchText(`${c.ma_dich_vu_cls} ${c.ten_dich_vu_cls} ${c.so_phong || ""}`).includes(q);
+        });
+    }
+    return (cachedAdminData.medicines || []).filter(m => {
+        if (!q) return true;
+        return normalizeAdminSearchText(`${m.ma_thuoc} ${m.ten_thuoc} ${m.hoat_chat || ""}`).includes(q);
+    });
+}
+
+function renderDeptMappingItemsGrid() {
+    const grid = document.getElementById("dm-items-grid");
+    if (!grid || !cachedAdminData) return;
+
+    const items = getFilteredMappingItems();
+    if (items.length === 0) {
+        grid.innerHTML = `<div class="sm:col-span-2 p-8 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-slate-200">Không tìm thấy mục nào phù hợp.</div>`;
+        return;
+    }
+
+    if (activeMappingSubTab === "CLS") {
+        grid.innerHTML = items.map(c => {
+            const checked = mappingSelectedClsSet.has(String(c.ma_dich_vu_cls));
+            return `
+                <label class="p-3 rounded-xl border cursor-pointer transition flex items-start gap-2.5 ${
+                    checked
+                        ? "bg-indigo-50/70 border-indigo-400 ring-1 ring-indigo-300"
+                        : "bg-slate-50/50 border-slate-200 hover:border-teal-400"
+                }">
+                    <input type="checkbox" ${checked ? "checked" : ""}
+                           onchange="toggleMappingItem('${escapeAdminHtml(c.ma_dich_vu_cls)}', this.checked)"
+                           class="mt-0.5 rounded text-teal-600 focus:ring-0"/>
+                    <div class="min-w-0 flex-1 text-xs">
+                        <div class="font-bold text-slate-900 leading-snug">${escapeAdminHtml(c.ten_dich_vu_cls)}</div>
+                        <div class="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-x-2">
+                            <span class="font-mono font-bold text-indigo-700">#${escapeAdminHtml(c.ma_dich_vu_cls)}</span>
+                            <span>• Phòng ${escapeAdminHtml(c.so_phong || "P201")}</span>
+                            <span>• <b class="text-teal-700">${Number(c.don_gia_cls || 0).toLocaleString("vi-VN")}đ</b></span>
+                        </div>
+                    </div>
+                </label>
+            `;
+        }).join("");
+    } else {
+        grid.innerHTML = items.map(m => {
+            const checked = mappingSelectedMedSet.has(String(m.ma_thuoc));
+            return `
+                <label class="p-3 rounded-xl border cursor-pointer transition flex items-start gap-2.5 ${
+                    checked
+                        ? "bg-emerald-50/70 border-emerald-400 ring-1 ring-emerald-300"
+                        : "bg-slate-50/50 border-slate-200 hover:border-teal-400"
+                }">
+                    <input type="checkbox" ${checked ? "checked" : ""}
+                           onchange="toggleMappingItem('${escapeAdminHtml(m.ma_thuoc)}', this.checked)"
+                           class="mt-0.5 rounded text-teal-600 focus:ring-0"/>
+                    <div class="min-w-0 flex-1 text-xs">
+                        <div class="font-bold text-slate-900 leading-snug">${escapeAdminHtml(m.ten_thuoc)}</div>
+                        <div class="text-[10.5px] text-slate-500 truncate">${escapeAdminHtml(m.hoat_chat || "")}</div>
+                        <div class="text-[11px] text-slate-600 mt-1 flex flex-wrap items-center gap-x-2">
+                            <span class="font-mono font-bold text-emerald-700">#${escapeAdminHtml(m.ma_thuoc)}</span>
+                            <span>• ${escapeAdminHtml(m.don_vi_tinh || "")}</span>
+                            <span>• <b class="text-teal-700">${Number(m.don_gia_thuoc || 0).toLocaleString("vi-VN")}đ</b></span>
+                            <span>• Tồn: <b>${m.so_luong_ton_kho ?? 0}</b></span>
+                        </div>
+                    </div>
+                </label>
+            `;
+        }).join("");
+    }
+}
+
+function toggleMappingItem(itemId, isChecked) {
+    const key = String(itemId);
+    if (activeMappingSubTab === "CLS") {
+        if (isChecked) mappingSelectedClsSet.add(key);
+        else mappingSelectedClsSet.delete(key);
+        mappingDirtyCls = true;
+    } else {
+        if (isChecked) mappingSelectedMedSet.add(key);
+        else mappingSelectedMedSet.delete(key);
+        mappingDirtyMed = true;
+    }
+    renderDeptMappingSection();
+}
+
+function toggleAllVisibleMappingItems(shouldCheck) {
+    const visibleItems = getFilteredMappingItems();
+    if (activeMappingSubTab === "CLS") {
+        visibleItems.forEach(c => {
+            if (shouldCheck) mappingSelectedClsSet.add(String(c.ma_dich_vu_cls));
+            else mappingSelectedClsSet.delete(String(c.ma_dich_vu_cls));
+        });
+        mappingDirtyCls = true;
+    } else {
+        visibleItems.forEach(m => {
+            if (shouldCheck) mappingSelectedMedSet.add(String(m.ma_thuoc));
+            else mappingSelectedMedSet.delete(String(m.ma_thuoc));
+        });
+        mappingDirtyMed = true;
+    }
+    renderDeptMappingSection();
+}
+
+async function saveActiveDepartmentMapping() {
+    if (!activeMappingMaKhoa) return;
+    const btn = document.getElementById("dm-btn-save");
+    if (btn) btn.disabled = true;
+
+    try {
+        const isCls = activeMappingSubTab === "CLS";
+        const endpoint = isCls
+            ? `${ADMIN_API_BASE}/department-cls/save`
+            : `${ADMIN_API_BASE}/department-medicines/save`;
+
+        const payload = isCls
+            ? { ma_khoa: activeMappingMaKhoa, cls_ids: Array.from(mappingSelectedClsSet) }
+            : { ma_khoa: activeMappingMaKhoa, medicine_ids: Array.from(mappingSelectedMedSet) };
+
+        const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok || data.status !== "success") {
+            alert("⚠️ " + (data.message || "Không thể lưu phân quyền!"));
+            return;
+        }
+
+        alert("✅ " + data.message);
+        await loadAdminOverviewData();
+    } catch (e) {
+        alert("⚠️ Lỗi kết nối Server Laravel khi lưu phân quyền!");
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+// =========================================================================
+// 7. GIÁM SÁT HỒ SƠ BỆNH ÁN & VIỆN PHÍ
 // =========================================================================
 function renderAllRecordsTable(records) {
     const tbody = document.getElementById("admin-all-records-tbody");
@@ -1280,4 +1632,470 @@ function renderAllRecordsTable(records) {
             </td>
         </tr>
     `).join("");
+}
+
+// =========================================================================
+// 8. THỐNG KÊ CHUYÊN SÂU THEO TUẦN / THÁNG / TOÀN BỘ & BIỂU ĐỒ CHART.JS
+// =========================================================================
+function setAdminStatsMode(mode) {
+    adminStatsMode = mode;
+    updateAdminStatsFilterUI();
+    loadAdminStatistics();
+}
+
+function onAdminStatsDatePicked(ymd) {
+    if (!ymd) return;
+    adminStatsRefDate = ymd;
+    if (adminStatsMode === "all") {
+        adminStatsMode = "month";
+    }
+    updateAdminStatsFilterUI();
+    loadAdminStatistics();
+}
+
+function resetAdminStatsToday() {
+    adminStatsRefDate = formatYmdDate(new Date());
+    if (adminStatsMode === "all") {
+        adminStatsMode = "month";
+    }
+    updateAdminStatsFilterUI();
+    loadAdminStatistics();
+}
+
+function shiftAdminStatsPeriod(step) {
+    const baseStr = adminStatsRefDate || formatYmdDate(new Date());
+    const parts = baseStr.split("-").map(Number);
+    const d = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+
+    if (adminStatsMode === "week") {
+        d.setDate(d.getDate() + step * 7);
+    } else if (adminStatsMode === "month") {
+        d.setMonth(d.getMonth() + step);
+    } else {
+        adminStatsMode = "month";
+        d.setMonth(d.getMonth() + step);
+    }
+
+    adminStatsRefDate = formatYmdDate(d);
+    updateAdminStatsFilterUI();
+    loadAdminStatistics();
+}
+
+function updateAdminStatsFilterUI() {
+    const modes = ["week", "month", "all"];
+    modes.forEach(m => {
+        const btn = document.getElementById(`stat-mode-${m}`);
+        if (!btn) return;
+        btn.className = m === adminStatsMode
+            ? "px-3.5 py-1.5 rounded-lg bg-teal-600 text-white shadow-xs transition"
+            : "px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 transition";
+    });
+
+    const dateInput = document.getElementById("stat-ref-date");
+    if (dateInput) dateInput.value = adminStatsRefDate || formatYmdDate(new Date());
+
+    const navWrap = document.getElementById("stat-nav-controls");
+    if (navWrap) {
+        navWrap.classList.toggle("opacity-50", adminStatsMode === "all");
+    }
+}
+
+async function loadAdminStatistics() {
+    if (!adminStatsRefDate) {
+        adminStatsRefDate = formatYmdDate(new Date());
+    }
+    updateAdminStatsFilterUI();
+    try {
+        const url = `${ADMIN_API_BASE}/statistics?period=${encodeURIComponent(adminStatsMode)}&ref_date=${encodeURIComponent(adminStatsRefDate)}`;
+        const res = await fetch(url, { headers: { "Accept": "application/json" } });
+        const data = await res.json();
+        if (!res.ok || data.status !== "success") return;
+
+        cachedAdminStats = data;
+        renderAdminStatisticsDashboard(data);
+    } catch (err) {
+        console.error("Lỗi tải thống kê Admin:", err);
+    }
+}
+
+function destroyAdminChart(key) {
+    if (adminCharts[key]) {
+        adminCharts[key].destroy();
+        adminCharts[key] = null;
+    }
+}
+
+function renderAdminStatisticsDashboard(data) {
+    const kpi = data.kpi || {};
+    const range = data.range || {};
+    const hl = data.highlights || {};
+    const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
+    const setTxt = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+    };
+
+    // 1. Nhãn kỳ thống kê & 6 thẻ KPI
+    setTxt("stat-period-label", `Kỳ thống kê: ${range.label || "Toàn bộ thời gian"}`);
+    setTxt("stat-total-revenue", `${fmt(kpi.tong_doanh_thu_da_thu)}đ`);
+    setTxt("stat-revenue-sub", `BHYT: ${fmt(kpi.doanh_thu_bhyt)}đ • BN trả: ${fmt(kpi.doanh_thu_benh_nhan)}đ (${kpi.so_hoa_don_da_thu || 0} HĐ)`);
+
+    setTxt("stat-total-records", fmt(kpi.tong_luot_kham));
+    setTxt("stat-records-sub", `${fmt(kpi.so_benh_nhan_duy_nhat)} bệnh nhân • ${fmt(kpi.so_ca_hoan_tat)} ca hoàn tất`);
+
+    setTxt("stat-total-bookings", fmt(kpi.tong_lich_hen));
+    setTxt("stat-bookings-sub", `Tiếp nhận: ${fmt(kpi.lich_hen_da_tiep_nhan)} • Chờ: ${fmt(kpi.lich_hen_cho_tiep_nhan)} • Hủy: ${fmt(kpi.lich_hen_da_huy)}`);
+
+    setTxt("stat-total-meds-used", `${fmt(kpi.tong_so_luong_thuoc)} đơn vị`);
+    setTxt("stat-meds-sub", `${fmt(kpi.tong_don_thuoc)} đơn thuốc • ${fmt(kpi.tong_gia_tri_thuoc)}đ`);
+
+    setTxt("stat-unpaid-sub", `Chưa thu trong kỳ: ${fmt(kpi.doanh_thu_chua_thu)}đ (${kpi.so_hoa_don_chua_thu || 0} HĐ)`);
+
+    setTxt("stat-total-ai", fmt(kpi.tong_phien_ai));
+    setTxt("stat-cls-sub", `Chỉ định CLS: ${fmt(kpi.tong_luot_cls)} lượt • Phiên AI: ${fmt(kpi.tong_phien_ai)}`);
+
+    setTxt("stat-dot1-pill", `Đợt 1 (CLS): ${fmt(kpi.doanh_thu_dot1_cls)}đ`);
+    setTxt("stat-dot2-pill", `Đợt 2 (Khám & Thuốc): ${fmt(kpi.doanh_thu_dot2_kham_thuoc)}đ`);
+
+    // 2. 4 Thẻ Top 1 nổi bật
+    if (hl.top_patient_dept) {
+        setTxt("hl-top-patient-dept-name", hl.top_patient_dept.ten_khoa);
+        setTxt("hl-top-patient-dept-meta", `${fmt(hl.top_patient_dept.so_luot_kham)} lượt khám • ${fmt(hl.top_patient_dept.so_benh_nhan)} bệnh nhân • ${fmt(hl.top_patient_dept.doanh_thu)}đ`);
+    } else {
+        setTxt("hl-top-patient-dept-name", "Chưa có lượt khám");
+        setTxt("hl-top-patient-dept-meta", "0 lượt khám trong kỳ này");
+    }
+
+    if (hl.top_booking_dept) {
+        setTxt("hl-top-booking-dept-name", hl.top_booking_dept.ten_khoa);
+        setTxt("hl-top-booking-dept-meta", `${fmt(hl.top_booking_dept.so_lich_hen)} lịch đăng ký • Đã tiếp nhận: ${fmt(hl.top_booking_dept.lich_hen_tiep)}`);
+    } else {
+        setTxt("hl-top-booking-dept-name", "Chưa có lịch hẹn");
+        setTxt("hl-top-booking-dept-meta", "0 lịch đặt khám trong kỳ này");
+    }
+
+    if (hl.top_medicine) {
+        setTxt("hl-top-med-name", hl.top_medicine.ten_thuoc);
+        setTxt("hl-top-med-meta", `${fmt(hl.top_medicine.tong_so_luong)} ${hl.top_medicine.don_vi_tinh} (${fmt(hl.top_medicine.so_don_ke)} đơn) • ${fmt(hl.top_medicine.tong_gia_tri)}đ`);
+    } else {
+        setTxt("hl-top-med-name", "Chưa có đơn thuốc");
+        setTxt("hl-top-med-meta", "0 đơn vị thuốc trong kỳ này");
+    }
+
+    if (hl.top_cls) {
+        setTxt("hl-top-cls-name", hl.top_cls.ten_dich_vu_cls);
+        setTxt("hl-top-cls-meta", `${fmt(hl.top_cls.so_luot)} lượt chỉ định • ${fmt(hl.top_cls.tong_gia_tri)}đ`);
+    } else {
+        setTxt("hl-top-cls-name", "Chưa có chỉ định CLS");
+        setTxt("hl-top-cls-meta", "0 lượt chỉ định trong kỳ này");
+    }
+
+    // 3. Chi tiết phương thức thanh toán dưới biểu đồ tròn
+    const methods = data.revenue_by_method || {};
+    const methodBox = document.getElementById("stat-payment-methods-list");
+    if (methodBox) {
+        methodBox.innerHTML = `
+            <div class="flex items-center justify-between"><span class="text-slate-600 font-semibold">VietQR / Chuyển khoản</span><b class="text-teal-700">${fmt(methods.ChuyenKhoan_VietQR)}đ</b></div>
+            <div class="flex items-center justify-between"><span class="text-slate-600 font-semibold">Tiền mặt tại quầy P104</span><b class="text-emerald-700">${fmt(methods.TienMat)}đ</b></div>
+            <div class="flex items-center justify-between"><span class="text-slate-600 font-semibold">Ví điện tử VNeID</span><b class="text-indigo-700">${fmt(methods.ViDienTu_VNeID)}đ</b></div>
+        `;
+    }
+
+    // 4. Vẽ 4 biểu đồ Chart.js
+    if (typeof Chart !== "undefined") {
+        renderRevenueTimelineChart(data.timeline || []);
+        renderRevenueBreakdownChart(kpi);
+        renderDepartmentRankingChart(data.top_departments_patients || []);
+        renderTopMedicinesChart((data.top_medicines || []).slice(0, 10));
+    }
+
+    // 5. Bảng chi tiết Xếp hạng Chuyên khoa
+    const deptTbody = document.getElementById("stat-dept-ranking-tbody");
+    if (deptTbody) {
+        const list = data.top_departments_patients || [];
+        if (list.length === 0) {
+            deptTbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">Chưa có dữ liệu chuyên khoa trong kỳ.</td></tr>`;
+        } else {
+            deptTbody.innerHTML = list.map((d, idx) => `
+                <tr class="hover:bg-slate-50">
+                    <td class="p-2.5 font-extrabold ${idx === 0 ? 'text-teal-700' : 'text-slate-400'}">${idx + 1}</td>
+                    <td class="p-2.5 font-bold text-slate-900">${escapeAdminHtml(d.ten_khoa)} <span class="text-[10px] font-mono text-slate-400">(${escapeAdminHtml(d.ma_khoa)})</span></td>
+                    <td class="p-2.5 text-center"><span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 font-extrabold">${fmt(d.so_luot_kham)}</span></td>
+                    <td class="p-2.5 text-center font-bold text-slate-700">${fmt(d.so_benh_nhan)}</td>
+                    <td class="p-2.5 text-center"><span class="px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 font-bold">${fmt(d.so_lich_hen)}</span></td>
+                    <td class="p-2.5 text-right font-extrabold text-emerald-700">${fmt(d.doanh_thu)}đ</td>
+                </tr>
+            `).join("");
+        }
+    }
+
+    // 6. Bảng chi tiết Top Thuốc
+    const medTbody = document.getElementById("stat-top-meds-tbody");
+    if (medTbody) {
+        const list = (data.top_medicines || []).slice(0, 15);
+        if (list.length === 0) {
+            medTbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-slate-400">Chưa có thuốc nào được kê trong kỳ này.</td></tr>`;
+        } else {
+            medTbody.innerHTML = list.map((m, idx) => `
+                <tr class="hover:bg-slate-50">
+                    <td class="p-2.5 font-extrabold ${idx === 0 ? 'text-amber-600' : 'text-slate-400'}">${idx + 1}</td>
+                    <td class="p-2.5">
+                        <div class="font-bold text-slate-900">${escapeAdminHtml(m.ten_thuoc)}</div>
+                        <div class="text-[10px] text-slate-400">#${escapeAdminHtml(m.ma_thuoc)} • Tồn kho: ${fmt(m.ton_kho)}</div>
+                    </td>
+                    <td class="p-2.5 text-center font-bold text-slate-700">${fmt(m.so_don_ke)}</td>
+                    <td class="p-2.5 text-right font-extrabold text-amber-700">${fmt(m.tong_so_luong)} ${escapeAdminHtml(m.don_vi_tinh)}</td>
+                    <td class="p-2.5 text-right font-bold text-emerald-700">${fmt(m.tong_gia_tri)}đ</td>
+                </tr>
+            `).join("");
+        }
+    }
+}
+
+function renderRevenueTimelineChart(timeline) {
+    destroyAdminChart("revenueTimeline");
+    const canvas = document.getElementById("chart-revenue-timeline");
+    if (!canvas) return;
+
+    adminCharts.revenueTimeline = new Chart(canvas.getContext("2d"), {
+        data: {
+            labels: timeline.map(t => t.label),
+            datasets: [
+                {
+                    type: "bar",
+                    label: "Doanh thu đã thu (VNĐ)",
+                    data: timeline.map(t => Number(t.doanh_thu || 0)),
+                    backgroundColor: "rgba(13, 148, 136, 0.78)",
+                    borderRadius: 6,
+                    yAxisID: "y"
+                },
+                {
+                    type: "line",
+                    label: "Lượt khám bệnh",
+                    data: timeline.map(t => Number(t.luot_kham || 0)),
+                    borderColor: "#f59e0b",
+                    backgroundColor: "#f59e0b",
+                    borderWidth: 2.5,
+                    tension: 0.3,
+                    pointRadius: 3,
+                    yAxisID: "y1"
+                },
+                {
+                    type: "line",
+                    label: "Lịch hẹn đặt khám",
+                    data: timeline.map(t => Number(t.lich_hen || 0)),
+                    borderColor: "#0284c7",
+                    backgroundColor: "#0284c7",
+                    borderDash: [4, 4],
+                    borderWidth: 2,
+                    tension: 0.3,
+                    pointRadius: 2.5,
+                    yAxisID: "y1"
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: "index", intersect: false },
+            plugins: { legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } } },
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    position: "left",
+                    ticks: {
+                        font: { size: 10 },
+                        callback: (v) => Number(v).toLocaleString("vi-VN") + "đ"
+                    }
+                },
+                y1: {
+                    beginAtZero: true,
+                    position: "right",
+                    grid: { drawOnChartArea: false },
+                    ticks: { precision: 0, font: { size: 10 } }
+                },
+                x: { ticks: { font: { size: 10 } } }
+            }
+        }
+    });
+}
+
+function renderRevenueBreakdownChart(kpi) {
+    destroyAdminChart("revenueBreakdown");
+    const canvas = document.getElementById("chart-revenue-breakdown");
+    if (!canvas) return;
+
+    const bhyt = Number(kpi.doanh_thu_bhyt || 0);
+    const bn   = Number(kpi.doanh_thu_benh_nhan || 0);
+    const chua = Number(kpi.doanh_thu_chua_thu || 0);
+
+    adminCharts.revenueBreakdown = new Chart(canvas.getContext("2d"), {
+        type: "doughnut",
+        data: {
+            labels: ["BHYT chi trả (Đã thu)", "Bệnh nhân trả (Đã thu)", "Chưa thu"],
+            datasets: [{
+                data: [bhyt, bn, chua],
+                backgroundColor: ["#0d9488", "#0284c7", "#f59e0b"],
+                borderWidth: 2,
+                borderColor: "#ffffff"
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "60%",
+            plugins: {
+                legend: { position: "bottom", labels: { boxWidth: 11, font: { size: 11 } } }
+            }
+        }
+    });
+}
+
+function renderDepartmentRankingChart(depts) {
+    destroyAdminChart("deptRanking");
+    const canvas = document.getElementById("chart-dept-ranking");
+    if (!canvas) return;
+
+    const activeDepts = depts.filter(d => d.so_luot_kham > 0 || d.so_lich_hen > 0).slice(0, 10);
+    const list = activeDepts.length > 0 ? activeDepts : depts.slice(0, 8);
+
+    adminCharts.deptRanking = new Chart(canvas.getContext("2d"), {
+        type: "bar",
+        data: {
+            labels: list.map(d => d.ten_khoa.replace(/^Khoa\s+/i, "")),
+            datasets: [
+                {
+                    label: "Lượt khám bệnh",
+                    data: list.map(d => d.so_luot_kham),
+                    backgroundColor: "rgba(13, 148, 136, 0.85)",
+                    borderRadius: 5
+                },
+                {
+                    label: "Lượt đặt lịch khám",
+                    data: list.map(d => d.so_lich_hen),
+                    backgroundColor: "rgba(2, 132, 199, 0.85)",
+                    borderRadius: 5
+                }
+            ]
+        },
+        options: {
+            indexAxis: "y",
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } } },
+            scales: {
+                x: { beginAtZero: true, ticks: { precision: 0, font: { size: 10 } } },
+                y: { ticks: { font: { size: 11 } } }
+            }
+        }
+    });
+}
+
+function renderTopMedicinesChart(meds) {
+    destroyAdminChart("topMedicines");
+    const canvas = document.getElementById("chart-top-medicines");
+    if (!canvas) return;
+
+    adminCharts.topMedicines = new Chart(canvas.getContext("2d"), {
+        type: "bar",
+        data: {
+            labels: meds.map(m => m.ten_thuoc),
+            datasets: [{
+                label: "Số lượng đã kê (đơn vị)",
+                data: meds.map(m => m.tong_so_luong),
+                backgroundColor: "rgba(245, 158, 11, 0.85)",
+                borderRadius: 5
+            }]
+        },
+        options: {
+            indexAxis: "y",
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+                x: { beginAtZero: true, ticks: { precision: 0, font: { size: 10 } } },
+                y: { ticks: { font: { size: 11 } } }
+            }
+        }
+    });
+}
+
+function exportAdminStatisticsExcel() {
+    if (!cachedAdminStats) {
+        alert("⚠️ Chưa có dữ liệu thống kê để xuất!");
+        return;
+    }
+
+    const kpi = cachedAdminStats.kpi || {};
+    const range = cachedAdminStats.range || {};
+    const depts = cachedAdminStats.top_departments_patients || [];
+    const meds  = cachedAdminStats.top_medicines || [];
+    const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
+
+    const deptRows = depts.map((d, i) => `
+        <tr>
+            <td>${i + 1}</td>
+            <td>${escapeAdminHtml(d.ma_khoa)}</td>
+            <td>${escapeAdminHtml(d.ten_khoa)}</td>
+            <td>${d.so_luot_kham}</td>
+            <td>${d.so_benh_nhan}</td>
+            <td>${d.so_lich_hen}</td>
+            <td>${d.doanh_thu}</td>
+        </tr>
+    `).join("");
+
+    const medRows = meds.map((m, i) => `
+        <tr>
+            <td>${i + 1}</td>
+            <td>${escapeAdminHtml(m.ma_thuoc)}</td>
+            <td>${escapeAdminHtml(m.ten_thuoc)}</td>
+            <td>${escapeAdminHtml(m.don_vi_tinh)}</td>
+            <td>${m.so_don_ke}</td>
+            <td>${m.tong_so_luong}</td>
+            <td>${m.tong_gia_tri}</td>
+        </tr>
+    `).join("");
+
+    const html = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:x="urn:schemas-microsoft-com:office:excel"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head><meta charset="utf-8"/></head>
+        <body>
+            <h2>BÁO CÁO THỐNG KÊ HOẠT ĐỘNG - TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</h2>
+            <p><b>Kỳ báo cáo:</b> ${escapeAdminHtml(range.label || "")}</p>
+            <table border="1" cellpadding="5" cellspacing="0">
+                <tr><th>Chỉ tiêu</th><th>Giá trị</th></tr>
+                <tr><td>Tổng doanh thu đã thu (VNĐ)</td><td>${fmt(kpi.tong_doanh_thu_da_thu)}đ</td></tr>
+                <tr><td>Doanh thu BHYT chi trả (VNĐ)</td><td>${fmt(kpi.doanh_thu_bhyt)}đ</td></tr>
+                <tr><td>Doanh thu Bệnh nhân trả (VNĐ)</td><td>${fmt(kpi.doanh_thu_benh_nhan)}đ</td></tr>
+                <tr><td>Doanh thu chưa thu (VNĐ)</td><td>${fmt(kpi.doanh_thu_chua_thu)}đ</td></tr>
+                <tr><td>Tổng lượt khám bệnh</td><td>${kpi.tong_luot_kham || 0}</td></tr>
+                <tr><td>Số bệnh nhân duy nhất</td><td>${kpi.so_benh_nhan_duy_nhat || 0}</td></tr>
+                <tr><td>Tổng lịch hẹn đặt khám</td><td>${kpi.tong_lich_hen || 0}</td></tr>
+                <tr><td>Tổng số lượng thuốc đã kê</td><td>${kpi.tong_so_luong_thuoc || 0}</td></tr>
+            </table>
+            <br/>
+            <h3>I. THỐNG KÊ THEO CHUYÊN KHOA</h3>
+            <table border="1" cellpadding="5" cellspacing="0">
+                <tr><th>STT</th><th>Mã Khoa</th><th>Tên Khoa</th><th>Lượt khám</th><th>Bệnh nhân</th><th>Đặt lịch</th><th>Doanh thu (VNĐ)</th></tr>
+                ${deptRows}
+            </table>
+            <br/>
+            <h3>II. TOP THUỐC ĐƯỢC SỬ DỤNG NHIỀU NHẤT</h3>
+            <table border="1" cellpadding="5" cellspacing="0">
+                <tr><th>STT</th><th>Mã Thuốc</th><th>Tên Thuốc</th><th>ĐVT</th><th>Số đơn kê</th><th>Tổng SL dùng</th><th>Giá trị (VNĐ)</th></tr>
+                ${medRows}
+            </table>
+        </body>
+        </html>
+    `;
+
+    const blob = new Blob(["\uFEFF" + html], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Bao_Cao_Thong_Ke_${range.period || "all"}_${range.ref_date || "now"}.xls`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

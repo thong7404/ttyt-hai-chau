@@ -17,7 +17,7 @@
     <div id="app-header" class="sticky top-0 z-40 shadow-xs"></div>
 
     <!-- ========================================================================= -->
-    <!-- 2. SLIDER 3 ẢNH FULL CHIỀU NGANG (KHÔNG VIỀN CẮT NGANG GÂY CẤN)           -->
+    <!-- 2. SLIDER 3 ẢNH FULL CHIỀU NGANG                                          -->
     <!-- ========================================================================= -->
     <section class="w-full bg-white relative overflow-hidden select-none group">
         <div id="hero-banner-slider" class="grid grid-cols-1 w-full bg-white relative">
@@ -68,12 +68,12 @@
     </section>
 
     <!-- ========================================================================= -->
-    <!-- 3. KHU VỰC ĐĂNG KÝ LỊCH HẸN KHÁM (NỀN PASTEL DỊU NHẸ, CHUYỂN TIẾP MƯỢT)   -->
+    <!-- 3. KHU VỰC ĐĂNG KÝ LỊCH HẸN KHÁM                                          -->
     <!-- ========================================================================= -->
     <section class="bg-gradient-to-b from-white via-sky-50/85 to-teal-50/60 border-b border-teal-100/80 pt-8 pb-12 px-6 mb-8">
         <div class="max-w-[1280px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
 
-            <!-- CỘT BÊN TRÁI (7/12): ĐƯỜNG DÂY NÓNG DỊU NHẸ + HƯỚNG DẪN ĐẶT LỊCH -->
+            <!-- CỘT BÊN TRÁI (7/12): ĐƯỜNG DÂY NÓNG + HƯỚNG DẪN ĐẶT LỊCH -->
             <div class="lg:col-span-7 space-y-5 self-start">
 
                 <!-- Thanh Đường dây nóng & Giờ khám 3 ca chuẩn TTYT Phường Hải Châu -->
@@ -90,7 +90,7 @@
                     </div>
                 </div>
 
-                <!-- Khung Logo3.jpg + Tên Trung tâm Y tế (Nền trắng thanh lịch) -->
+                <!-- Khung Logo3.jpg + Tên Trung tâm Y tế -->
                 <div class="flex flex-col sm:flex-row items-start sm:items-center gap-5 p-5 rounded-3xl bg-white/95 border border-sky-200/90 shadow-md">
                     <img src="../img/logo3.jpg" alt="Logo TTYT Phường Hải Châu"
                          class="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-contain bg-sky-50/50 p-2 border border-teal-100 shrink-0"/>
@@ -102,8 +102,8 @@
                         <h2 class="font-heading font-extrabold text-xl sm:text-2xl text-teal-950 tracking-tight leading-tight">
                             TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU
                         </h2>
-                        <p class="text-xs sm:text-sm text-teal-700 font-semibold">
-                            Sở Y Tế TP. Đà Nẵng • 12 Chuyên Khoa • Khám BHYT & Dịch vụ 24/7
+                        <p id="home-hero-db-summary" class="text-xs sm:text-sm text-teal-700 font-semibold">
+                            Sở Y Tế TP. Đà Nẵng • Đang đồng bộ danh mục Chuyên khoa & Bác sĩ từ MySQL...
                         </p>
                     </div>
                 </div>
@@ -114,11 +114,11 @@
                         Đặt Lịch Hẹn Khám Bệnh & Lấy Số Thứ Tự BHYT Trực Tuyến
                     </h1>
                     <p class="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
-                        Đăng ký trước tại nhà để <b class="text-teal-800">nhận ngay số thứ tự ưu tiên</b>, chủ động chọn <b class="text-teal-800">Chuyên khoa, Bác sĩ khám & Khung giờ hẹn 3 ca</b>, không phải xếp hàng chờ đợi lâu tại quầy tiếp đón.
+                        Đăng ký trước tại nhà để <b class="text-teal-800">nhận ngay số thứ tự ưu tiên</b>, chủ động chọn <b class="text-teal-800">Chuyên khoa, Bác sĩ khám & Khung giờ hẹn 3 ca</b> theo đúng lịch trực thực tế trên hệ thống.
                     </p>
                 </div>
 
-                <!-- 3 Bước đi khám (Thẻ sáng dịu nhẹ) -->
+                <!-- 3 Bước đi khám -->
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div class="p-4 rounded-2xl bg-white/95 border border-teal-100 shadow-xs">
                         <div class="flex items-center gap-1.5 text-teal-600 font-extrabold text-xs uppercase mb-1">
@@ -150,7 +150,7 @@
 
             </div>
 
-            <!-- CỘT BÊN PHẢI (5/12): FORM ĐĂNG KÝ LỊCH HẸN KHÁM BỆNH -->
+            <!-- CỘT BÊN PHẢI (5/12): FORM ĐĂNG KÝ LỊCH HẸN KHÁM BỆNH (ĐỌC TỪ MYSQL) -->
             <div id="booking-box" class="lg:col-span-5 bg-white text-slate-700 rounded-3xl p-6 shadow-xl border border-teal-200/80 border-t-4 border-t-teal-600 self-start reveal-right">
                 <div class="flex items-center justify-between border-b border-slate-100 pb-3.5 mb-4">
                     <div>
@@ -166,19 +166,7 @@
                             <label class="font-semibold block mb-1 text-slate-700 text-xs">Chuyên khoa khám *</label>
                             <select id="bk-department" required onchange="onChangeBookingDepartment()"
                                     class="w-full h-10 px-3 rounded-lg border-slate-300 text-xs font-bold text-teal-900 focus:border-teal-500 focus:ring-teal-500">
-                                <option value="">-- Chọn Khoa & Phòng --</option>
-                                <option value="Khoa Nội Tổng Quát (P102)" data-ma-khoa="KH001">Khoa Nội Tổng Quát (P102 - 50.000đ)</option>
-                                <option value="Khoa Tai - Mũi - Họng (P103)" data-ma-khoa="KH002">Khoa Tai - Mũi - Họng (P103 - 55.000đ)</option>
-                                <option value="Khoa Cận Lâm Sàng (P201)" data-ma-khoa="KH003">Khoa Cận Lâm Sàng (P201 - 50.000đ)</option>
-                                <option value="Khoa Cơ - Xương - Khớp (P106)" data-ma-khoa="KH004">Khoa Cơ - Xương - Khớp (P106 - 55.000đ)</option>
-                                <option value="Khoa Y Học Cổ Truyền & PHCN (P107)" data-ma-khoa="KH005">Khoa Y Học Cổ Truyền & PHCN (P107 - 50.000đ)</option>
-                                <option value="Khoa Ngoại Tổng Hợp (P108)" data-ma-khoa="KH006">Khoa Ngoại Tổng Hợp (P108 - 55.000đ)</option>
-                                <option value="Khoa Phụ Sản & KHHGĐ (P109)" data-ma-khoa="KH007">Khoa Phụ Sản & KHHGĐ (P109 - 55.000đ)</option>
-                                <option value="Khoa Nhi (P110)" data-ma-khoa="KH008">Khoa Nhi (P110 - 50.000đ)</option>
-                                <option value="Khoa Răng - Hàm - Mặt (P111)" data-ma-khoa="KH009">Khoa Răng - Hàm - Mặt (P111 - 55.000đ)</option>
-                                <option value="Khoa Mắt (P112)" data-ma-khoa="KH010">Khoa Mắt (P112 - 55.000đ)</option>
-                                <option value="Khoa Da Liễu & Truyền Nhiễm (P113)" data-ma-khoa="KH011">Khoa Da Liễu & Truyền Nhiễm (P113 - 50.000đ)</option>
-                                <option value="Khoa Cấp Cứu - Hồi Sức Tích Cực (P114)" data-ma-khoa="KH012">Khoa Cấp Cứu - Hồi Sức Tích Cực (P114 - 70.000đ)</option>
+                                <option value="">-- Đang tải chuyên khoa từ MySQL... --</option>
                             </select>
                         </div>
 
@@ -210,7 +198,7 @@
                                             class="w-7 h-7 rounded-lg hover:bg-teal-50 text-slate-600 hover:text-teal-700 flex items-center justify-center transition">
                                         <span class="material-symbols-outlined text-lg">chevron_left</span>
                                     </button>
-                                    <span id="bk-cal-month-label" class="font-heading font-extrabold text-xs text-teal-900 uppercase">Tháng 11 / 2026</span>
+                                    <span id="bk-cal-month-label" class="font-heading font-extrabold text-xs text-teal-900 uppercase">Tháng 12 / 2026</span>
                                     <button type="button" onclick="shiftBookingCalendarMonth(1, event)"
                                             class="w-7 h-7 rounded-lg hover:bg-teal-50 text-slate-600 hover:text-teal-700 flex items-center justify-center transition">
                                         <span class="material-symbols-outlined text-lg">chevron_right</span>
@@ -278,8 +266,8 @@
             <div class="text-center max-w-3xl mx-auto mb-14 reveal-up">
                 <span class="text-teal-600 font-bold text-xs uppercase tracking-widest">UY TÍN Y TẾ TRUNG TÂM ĐÀ NẴNG</span>
                 <h2 class="font-heading text-2xl sm:text-3xl font-bold text-slate-800 mt-2">Giới Thiệu Trung Tâm Y Tế Phường Hải Châu</h2>
-                <p class="text-sm text-slate-500 mt-2.5 leading-relaxed">
-                    Đơn vị y tế cơ sở trọng điểm tại phường Hải Châu, TP. Đà Nẵng — Nâng tầm cơ sở vật chất với 12 chuyên khoa và số hóa toàn diện quy trình khám chữa bệnh.
+                <p id="home-intro-desc" class="text-sm text-slate-500 mt-2.5 leading-relaxed">
+                    Đơn vị y tế cơ sở trọng điểm tại phường Hải Châu, TP. Đà Nẵng — Nâng tầm cơ sở vật chất và số hóa toàn diện quy trình khám chữa bệnh.
                 </p>
             </div>
 
@@ -297,7 +285,7 @@
                         <span class="material-symbols-outlined text-2xl">verified</span>
                     </div>
                     <h3 class="font-heading font-bold text-lg text-slate-800 mb-2.5">Tại sao chọn chúng tôi?</h3>
-                    <p class="text-sm text-slate-600 leading-relaxed">Tích hợp AI chẩn đoán sơ bộ qua nhiều hình ảnh, định danh điện tử VNeID và quét thẻ BHYT tự động nhanh chóng trong 3 giây.</p>
+                    <p class="text-sm text-slate-600 leading-relaxed">Tích hợp AI phân luồng triệu chứng dựa trên dữ liệu thực tế, định danh điện tử VNeID và quét 2 mặt thẻ BHYT tự động nhanh chóng.</p>
                 </div>
 
                 <div class="bg-slate-50/80 p-8 rounded-2xl border border-slate-200/70 card-shadow reveal-up delay-300">
@@ -344,7 +332,7 @@
                         <span class="material-symbols-outlined">health_and_safety</span>
                     </div>
                     <h3 class="font-bold text-base text-slate-800 mb-2">Khám chữa bệnh BHYT</h3>
-                    <p class="text-sm text-slate-600 leading-relaxed">Thông tuyến BHYT, ứng dụng VNeID & AI OCR quét thẻ BHYT tự động điền thông tin nhanh tại quầy tiếp đón.</p>
+                    <p class="text-sm text-slate-600 leading-relaxed">Thông tuyến BHYT (hỗ trợ 80%), ứng dụng VNeID & AI OCR quét 2 mặt thẻ BHYT tự động điền thông tin nhanh.</p>
                 </div>
 
                 <div class="bg-white p-7 rounded-2xl border border-slate-200/70 card-shadow hover:-translate-y-1 transition duration-300 reveal-up delay-400">
@@ -352,21 +340,23 @@
                         <span class="material-symbols-outlined">radiology</span>
                     </div>
                     <h3 class="font-bold text-base text-slate-800 mb-2">Xét nghiệm & Cận lâm sàng</h3>
-                    <p class="text-sm text-slate-600 leading-relaxed">Thực hiện 22 kỹ thuật Xét nghiệm, Siêu âm 4D/Doppler, X-Quang số, CT Scanner, MRI 1.5 Tesla và Nội soi.</p>
+                    <p id="home-cls-count-text" class="text-sm text-slate-600 leading-relaxed">Đang đồng bộ danh mục kỹ thuật Cận lâm sàng từ MySQL...</p>
                 </div>
             </div>
         </div>
     </section>
 
     <!-- ========================================================================= -->
-    <!-- MỤC LỚN 3: CÁC CHUYÊN KHOA KHÁM CHỮA BỆNH                                 -->
+    <!-- MỤC LỚN 3: CÁC CHUYÊN KHOA KHÁM CHỮA BỆNH (VẼ ĐỘNG 100% TỪ MYSQL)         -->
     <!-- ========================================================================= -->
     <section id="chuyen-khoa" class="major-section px-6 bg-white/90 border-y border-slate-200/60">
         <div class="max-w-[1280px] mx-auto">
-            <div class="flex flex-col md:flex-row md:items-end justify-between mb-14 gap-4 reveal-up">
+            <div class="flex flex-col md:flex-row md:items-end justify-between mb-12 gap-4 reveal-up">
                 <div>
-                    <span class="text-teal-600 font-bold text-xs uppercase tracking-widest">PHỤC VỤ NHÂN DÂN ĐÀ NẴNG</span>
-                    <h2 class="font-heading text-2xl sm:text-3xl font-bold text-slate-800 mt-2">12 Chuyên Khoa Phục Vụ Tại TTYT Hải Châu</h2>
+                    <span class="text-teal-600 font-bold text-xs uppercase tracking-widest">ĐỒNG BỘ TRỰC TIẾP TỪ CƠ SỞ DỮ LIỆU</span>
+                    <h2 id="home-dept-count-title" class="font-heading text-2xl sm:text-3xl font-bold text-slate-800 mt-2">
+                        Các Chuyên Khoa Phục Vụ Tại TTYT Hải Châu
+                    </h2>
                 </div>
                 <a href="#booking-box" class="inline-flex items-center gap-1.5 text-teal-600 font-bold text-sm hover:underline">
                     <span>Đặt lịch khám theo chuyên khoa</span>
@@ -374,163 +364,43 @@
                 </a>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-7">
-                <div class="bg-slate-50/80 rounded-2xl overflow-hidden border border-slate-200/70 card-shadow flex flex-col group reveal-zoom delay-100">
-                    <div class="h-48 overflow-hidden relative">
-                        <img src="https://images.unsplash.com/photo-1579684385127-1ef15d508118?auto=format&fit=crop&w=500&q=80" class="w-full h-full object-cover group-hover:scale-105 transition duration-500" alt="Cận lâm sàng"/>
-                        <span class="absolute top-3 left-3 bg-white/95 px-3 py-1 rounded-md text-xs font-bold text-teal-700 shadow-sm">Phòng P201–P206</span>
-                    </div>
-                    <div class="p-6 flex-1 flex flex-col justify-between">
-                        <div>
-                            <h3 class="font-bold text-base text-slate-800">Khoa Cận Lâm Sàng</h3>
-                            <p class="text-sm text-slate-600 mt-2 leading-relaxed">Xét nghiệm huyết học – sinh hóa, X-Quang số, Siêu âm 4D, CT Scanner, MRI 1.5 Tesla & Nội soi.</p>
-                        </div>
-                        <div class="mt-5 pt-3.5 border-t border-slate-200/60 flex items-center justify-between text-sm font-bold text-emerald-600">
-                            <span>Từ 50.000đ + CLS</span>
-                            <a href="#booking-box" class="text-teal-600 text-xs hover:underline">Đăng ký →</a>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="bg-slate-50/80 rounded-2xl overflow-hidden border border-slate-200/70 card-shadow flex flex-col group reveal-zoom delay-200">
-                    <div class="h-48 overflow-hidden relative">
-                        <img src="https://images.unsplash.com/photo-1576091160550-2173dba999ef?auto=format&fit=crop&w=500&q=80" class="w-full h-full object-cover group-hover:scale-105 transition duration-500" alt="Cơ xương khớp"/>
-                        <span class="absolute top-3 left-3 bg-white/95 px-3 py-1 rounded-md text-xs font-bold text-teal-700 shadow-sm">Phòng P106</span>
-                    </div>
-                    <div class="p-6 flex-1 flex flex-col justify-between">
-                        <div>
-                            <h3 class="font-bold text-base text-slate-800">Khoa Cơ - Xương - Khớp</h3>
-                            <p class="text-sm text-slate-600 mt-2 leading-relaxed">Khám thoái hóa khớp, cột sống, viêm khớp, đau thần kinh tọa, gout và chấn thương vận động.</p>
-                        </div>
-                        <div class="mt-5 pt-3.5 border-t border-slate-200/60 flex items-center justify-between text-sm font-bold text-emerald-600">
-                            <span>Giá khám: 55.000đ</span>
-                            <a href="#booking-box" class="text-teal-600 text-xs hover:underline">Đăng ký →</a>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="bg-slate-50/80 rounded-2xl overflow-hidden border border-slate-200/70 card-shadow flex flex-col group reveal-zoom delay-300">
-                    <div class="h-48 overflow-hidden relative">
-                        <img src="https://images.unsplash.com/photo-1631815588090-d4bfec5b1ccb?auto=format&fit=crop&w=500&q=80" class="w-full h-full object-cover group-hover:scale-105 transition duration-500" alt="Tai mũi họng"/>
-                        <span class="absolute top-3 left-3 bg-white/95 px-3 py-1 rounded-md text-xs font-bold text-teal-700 shadow-sm">Phòng P103</span>
-                    </div>
-                    <div class="p-6 flex-1 flex flex-col justify-between">
-                        <div>
-                            <h3 class="font-bold text-base text-slate-800">Khoa Tai - Mũi - Họng</h3>
-                            <p class="text-sm text-slate-600 mt-2 leading-relaxed">Nội soi tai mũi họng, điều trị viêm xoang, viêm họng cấp, viêm amidan và viêm tai giữa.</p>
-                        </div>
-                        <div class="mt-5 pt-3.5 border-t border-slate-200/60 flex items-center justify-between text-sm font-bold text-emerald-600">
-                            <span>Giá khám: 55.000đ</span>
-                            <a href="#booking-box" class="text-teal-600 text-xs hover:underline">Đăng ký →</a>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="bg-slate-50/80 rounded-2xl overflow-hidden border border-slate-200/70 card-shadow flex flex-col group reveal-zoom delay-400">
-                    <div class="h-48 overflow-hidden relative">
-                        <img src="https://images.unsplash.com/photo-1584515979956-d9f6e5d09982?auto=format&fit=crop&w=500&q=80" class="w-full h-full object-cover group-hover:scale-105 transition duration-500" alt="Nội tổng quát"/>
-                        <span class="absolute top-3 left-3 bg-white/95 px-3 py-1 rounded-md text-xs font-bold text-teal-700 shadow-sm">Phòng P102</span>
-                    </div>
-                    <div class="p-6 flex-1 flex flex-col justify-between">
-                        <div>
-                            <h3 class="font-bold text-base text-slate-800">Khoa Nội Tổng Quát</h3>
-                            <p class="text-sm text-slate-600 mt-2 leading-relaxed">Khám tim mạch, quản lý tăng huyết áp, đái tháo đường, tiêu hóa và bệnh lý hô hấp.</p>
-                        </div>
-                        <div class="mt-5 pt-3.5 border-t border-slate-200/60 flex items-center justify-between text-sm font-bold text-emerald-600">
-                            <span>Giá khám: 50.000đ</span>
-                            <a href="#booking-box" class="text-teal-600 text-xs hover:underline">Đăng ký →</a>
-                        </div>
-                    </div>
+            <!-- 4 Chuyên khoa nổi bật -->
+            <div id="home-departments-featured-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-7">
+                <div class="sm:col-span-2 lg:col-span-4 p-8 text-center text-sm text-slate-400 bg-slate-50 rounded-2xl border border-slate-200">
+                    Đang tải danh sách Chuyên khoa và Bảng giá khám từ MySQL...
                 </div>
             </div>
 
-            <!-- Danh mục nhanh 8 chuyên khoa còn lại tại TTYT Phường Hải Châu -->
-            <div class="mt-7 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs reveal-up">
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200/80 transition">
-                    <div class="font-bold text-slate-800">YHCT & PHCN (P107)</div>
-                    <div class="text-emerald-700 font-semibold mt-0.5">50.000đ</div>
-                </a>
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200/80 transition">
-                    <div class="font-bold text-slate-800">Ngoại Tổng Hợp (P108)</div>
-                    <div class="text-emerald-700 font-semibold mt-0.5">55.000đ</div>
-                </a>
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200/80 transition">
-                    <div class="font-bold text-slate-800">Phụ Sản & KHHGĐ (P109)</div>
-                    <div class="text-emerald-700 font-semibold mt-0.5">55.000đ</div>
-                </a>
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200/80 transition">
-                    <div class="font-bold text-slate-800">Khoa Nhi (P110)</div>
-                    <div class="text-emerald-700 font-semibold mt-0.5">50.000đ</div>
-                </a>
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200/80 transition">
-                    <div class="font-bold text-slate-800">Răng - Hàm - Mặt (P111)</div>
-                    <div class="text-emerald-700 font-semibold mt-0.5">55.000đ</div>
-                </a>
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200/80 transition">
-                    <div class="font-bold text-slate-800">Khoa Mắt (P112)</div>
-                    <div class="text-emerald-700 font-semibold mt-0.5">55.000đ</div>
-                </a>
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200/80 transition">
-                    <div class="font-bold text-slate-800">Da Liễu & Truyền Nhiễm (P113)</div>
-                    <div class="text-emerald-700 font-semibold mt-0.5">50.000đ</div>
-                </a>
-                <a href="#booking-box" class="p-3.5 rounded-xl bg-rose-50/70 hover:bg-rose-100/70 border border-rose-200 transition">
-                    <div class="font-bold text-rose-800">Cấp Cứu 24/7 (P114)</div>
-                    <div class="text-rose-700 font-semibold mt-0.5">70.000đ</div>
-                </a>
-            </div>
+            <!-- Các chuyên khoa còn lại trong bảng KHOA -->
+            <div id="home-departments-more-grid" class="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs"></div>
         </div>
     </section>
 
     <!-- ========================================================================= -->
-    <!-- MỤC LỚN 4: ĐỘI NGŨ BÁC SĨ CHUYÊN KHOA                                     -->
+    <!-- MỤC LỚN 4: ĐỘI NGŨ BÁC SĨ CHUYÊN KHOA (VẼ ĐỘNG 100% TỪ MYSQL)             -->
     <!-- ========================================================================= -->
     <section id="doi-ngu-bac-si" class="major-section px-6">
         <div class="max-w-[1280px] mx-auto">
-            <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-14 reveal-up">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10 reveal-up">
                 <div>
                     <span class="text-teal-600 font-bold text-xs uppercase tracking-widest">THẦY THUỐC VÌ CỘNG ĐỒNG</span>
                     <h2 class="font-heading text-2xl sm:text-3xl font-bold text-slate-800 mt-2">Đội Ngũ Bác Sĩ TTYT Phường Hải Châu</h2>
-                    <p class="text-sm text-slate-500 mt-2">Đội ngũ y bác sĩ giàu kinh nghiệm chuyên môn, tận tâm chăm sóc sức khỏe nhân dân</p>
-                </div>
-                <div class="flex flex-wrap gap-2 text-sm">
-                    <button onclick="filterDoctorsByDept('ALL')" class="px-4 py-2 rounded-full bg-teal-600 text-white font-semibold shadow-sm">Tất cả</button>
-                    <button onclick="filterDoctorsByDept('NOI')" class="px-4 py-2 rounded-full bg-white border border-slate-200 hover:border-teal-500 shadow-sm">Nội Tổng Quát</button>
-                    <button onclick="filterDoctorsByDept('YHCT')" class="px-4 py-2 rounded-full bg-white border border-slate-200 hover:border-teal-500 shadow-sm">YHCT & PHCN</button>
-                    <button onclick="filterDoctorsByDept('TMH')" class="px-4 py-2 rounded-full bg-white border border-slate-200 hover:border-teal-500 shadow-sm">Tai - Mũi - Họng</button>
-                    <button onclick="filterDoctorsByDept('CXK')" class="px-4 py-2 rounded-full bg-white border border-slate-200 hover:border-teal-500 shadow-sm">Cơ - Xương - Khớp</button>
+                    <p id="home-doctor-count-subtitle" class="text-sm text-slate-500 mt-2">Đang đồng bộ danh sách Bác sĩ từ MySQL...</p>
                 </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-7">
-                <div class="doctor-item-card bg-white p-7 rounded-2xl border border-slate-200/70 card-shadow text-center hover:-translate-y-1 transition duration-300 reveal-up delay-100" data-dept="NOI">
-                    <img src="https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?auto=format&fit=crop&w=300&q=80" class="w-24 h-24 rounded-full mx-auto object-cover ring-4 ring-teal-500/15 mb-4" alt="BS Hưng"/>
-                    <span class="inline-block text-xs font-bold text-teal-700 bg-teal-50 px-3 py-1 rounded-full">Khoa Nội - Phòng P102</span>
-                    <h3 class="font-bold text-base text-slate-800 mt-3">BS.CKI Nguyễn Văn Hưng</h3>
-                    <p class="text-xs text-slate-500 mt-1">Trưởng khoa Nội • 22 năm kinh nghiệm</p>
-                </div>
+            <!-- Thanh lọc Bác sĩ theo đúng mã khoa trong MySQL -->
+            <div id="home-doctor-filter-bar" class="flex flex-wrap gap-2 text-xs mb-8"></div>
 
-                <div class="doctor-item-card bg-white p-7 rounded-2xl border border-slate-200/70 card-shadow text-center hover:-translate-y-1 transition duration-300 reveal-up delay-200" data-dept="YHCT">
-                    <img src="https://images.unsplash.com/photo-1594824476967-48c8b964273f?auto=format&fit=crop&w=300&q=80" class="w-24 h-24 rounded-full mx-auto object-cover ring-4 ring-teal-500/15 mb-4" alt="BS Duyên"/>
-                    <span class="inline-block text-xs font-bold text-teal-700 bg-teal-50 px-3 py-1 rounded-full">YHCT & PHCN - Phòng P107</span>
-                    <h3 class="font-bold text-base text-slate-800 mt-3">BS.CKI Phan Thị Mỹ Duyên</h3>
-                    <p class="text-xs text-slate-500 mt-1">Chuyên khoa Y Học Cổ Truyền & PHCN</p>
-                </div>
-
-                <div class="doctor-item-card bg-white p-7 rounded-2xl border border-slate-200/70 card-shadow text-center hover:-translate-y-1 transition duration-300 reveal-up delay-300" data-dept="TMH">
-                    <img src="https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=300&q=80" class="w-24 h-24 rounded-full mx-auto object-cover ring-4 ring-teal-500/15 mb-4" alt="BS Đức"/>
-                    <span class="inline-block text-xs font-bold text-teal-700 bg-teal-50 px-3 py-1 rounded-full">Tai - Mũi - Họng - P103</span>
-                    <h3 class="font-bold text-base text-slate-800 mt-3">ThS.BS Lê Quang Đức</h3>
-                    <p class="text-xs text-slate-500 mt-1">Chuyên gia Nội soi Tai Mũi Họng</p>
-                </div>
-
-                <div class="doctor-item-card bg-white p-7 rounded-2xl border border-slate-200/70 card-shadow text-center hover:-translate-y-1 transition duration-300 reveal-up delay-400" data-dept="CXK">
-                    <img src="https://images.unsplash.com/photo-1537368910025-700350fe46c7?auto=format&fit=crop&w=300&q=80" class="w-24 h-24 rounded-full mx-auto object-cover ring-4 ring-teal-500/15 mb-4" alt="BS Sơn"/>
-                    <span class="inline-block text-xs font-bold text-teal-700 bg-teal-50 px-3 py-1 rounded-full">Cơ - Xương - Khớp - P106</span>
-                    <h3 class="font-bold text-base text-slate-800 mt-3">BS.CKI Trần Ngọc Sơn</h3>
-                    <p class="text-xs text-slate-500 mt-1">Nội Cơ Xương Khớp & Chấn thương vận động</p>
+            <!-- Lưới thẻ Bác sĩ từ bảng NHAN_VIEN + NGUOI_DUNG -->
+            <div id="home-doctors-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                <div class="sm:col-span-2 lg:col-span-4 p-8 text-center text-sm text-slate-400 bg-white rounded-2xl border border-slate-200">
+                    Đang tải danh sách đội ngũ Bác sĩ từ MySQL...
                 </div>
             </div>
+
+            <!-- Nút Xem thêm / Thu gọn danh sách Bác sĩ -->
+            <div id="home-doctors-toggle-wrap" class="mt-8 text-center hidden"></div>
         </div>
     </section>
 
@@ -578,7 +448,7 @@
                     <div class="w-12 h-12 rounded-xl bg-cyan-600 text-white flex items-center justify-center font-bold text-lg mb-5">04</div>
                     <h3 class="font-heading font-bold text-base text-slate-800 mb-2.5">Thanh toán VietQR & Nhận thuốc</h3>
                     <p class="text-sm text-slate-600 leading-relaxed">
-                        Quyết toán viện phí qua VietQR / VNeID về STK Bệnh viện và nhận thuốc BHYT tại Quầy Dược P105.
+                        Quyết toán viện phí qua VietQR / VNeID tại Quầy P104 và nhận thuốc BHYT tại Quầy Dược P105.
                     </p>
                 </div>
             </div>
@@ -624,7 +494,7 @@
                     <div class="p-6 flex-1 flex flex-col justify-between">
                         <div>
                             <div class="flex items-center gap-2 text-xs text-slate-500 mb-2.5">
-                                <span>Tháng 11, 2026</span>
+                                <span>Tháng 12, 2026</span>
                                 <span>•</span>
                                 <span class="text-teal-600 font-semibold">Tiêm chủng mở rộng</span>
                             </div>
@@ -649,7 +519,7 @@
                     <div class="p-6 flex-1 flex flex-col justify-between">
                         <div>
                             <div class="flex items-center gap-2 text-xs text-slate-500 mb-2.5">
-                                <span>Tháng 11, 2026</span>
+                                <span>Tháng 12, 2026</span>
                                 <span>•</span>
                                 <span class="text-sky-600 font-semibold">Chăm sóc người cao tuổi</span>
                             </div>
@@ -674,7 +544,7 @@
                     <div class="p-6 flex-1 flex flex-col justify-between">
                         <div>
                             <div class="flex items-center gap-2 text-xs text-slate-500 mb-2.5">
-                                <span>Tháng 11, 2026</span>
+                                <span>Tháng 12, 2026</span>
                                 <span>•</span>
                                 <span class="text-emerald-600 font-semibold">Chuyển đổi số</span>
                             </div>
@@ -749,7 +619,7 @@
                     </button>
                     <div class="truncate">
                         <div id="ai-current-session-title" class="font-bold text-sm truncate">Cuộc trò chuyện mới</div>
-                        <div class="text-[11px] opacity-90">Gửi nhiều ảnh triệu chứng & Tư vấn Khoa/Phòng</div>
+                        <div class="text-[11px] opacity-90">Tra cứu trực tiếp dữ liệu MySQL & Tư vấn Khoa/Phòng</div>
                     </div>
                 </div>
 
@@ -767,8 +637,9 @@
 
             <div class="px-3 py-1.5 bg-slate-100/80 border-t border-slate-200 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap text-[11px]">
                 <button type="button" onclick="quickAskSymptom('Hãy đặt lịch khám cho tôi theo triệu chứng vừa khai báo')" class="px-2.5 py-1 rounded-full bg-teal-600 text-white font-bold hover:bg-teal-700 transition">📅 Hãy đặt lịch cho tôi</button>
+                <button type="button" onclick="quickAskSymptom('Trung tâm có những chuyên khoa nào và bảng giá khám bao nhiêu?')" class="px-2.5 py-1 rounded-full bg-white border border-slate-300 hover:border-teal-600 hover:text-teal-700 transition">🏥 Danh sách khoa & giá khám</button>
                 <button type="button" onclick="quickAskSymptom('Tôi bị đau rát họng, ho có đờm 3 ngày nay khám khoa nào, phòng mấy?')" class="px-2.5 py-1 rounded-full bg-white border border-slate-300 hover:border-teal-600 hover:text-teal-700 transition">🤒 Đau họng, ho khám phòng nào?</button>
-                <button type="button" onclick="quickAskSymptom('Tôi bị đau đầu, chóng mặt, huyết áp cao nên khám khoa nào?')" class="px-2.5 py-1 rounded-full bg-white border border-slate-300 hover:border-teal-600 hover:text-teal-700 transition">🩺 Chóng mặt, huyết áp cao?</button>
+                <button type="button" onclick="quickAskSymptom('Cho tôi xem bảng giá các dịch vụ cận lâm sàng tại trung tâm')" class="px-2.5 py-1 rounded-full bg-white border border-slate-300 hover:border-teal-600 hover:text-teal-700 transition">🔬 Bảng giá Cận lâm sàng</button>
             </div>
 
             <div id="ai-image-preview-strip" class="hidden px-3 py-2 bg-amber-50/70 border-t border-amber-200 flex gap-2 overflow-x-auto items-center"></div>
@@ -778,7 +649,7 @@
                     <span class="material-symbols-outlined text-xl">add_a_photo</span>
                 </label>
                 <input id="ai-symptom-file-input" type="file" multiple accept="image/*" class="hidden" onchange="onSelectSymptomImages(event)"/>
-                <input id="ai-chat-input" type="text" placeholder="Mô tả triệu chứng hoặc gửi kèm nhiều ảnh..." class="flex-1 h-10 px-3.5 rounded-xl border-slate-300 text-sm focus:border-teal-600 focus:ring-teal-600/20"/>
+                <input id="ai-chat-input" type="text" placeholder="Mô tả triệu chứng, hỏi giá khám, bác sĩ hoặc gửi ảnh..." class="flex-1 h-10 px-3.5 rounded-xl border-slate-300 text-sm focus:border-teal-600 focus:ring-teal-600/20"/>
                 <button id="btn-send-ai-msg" type="submit" class="w-10 h-10 rounded-xl bg-teal-600 hover:bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-sm transition">
                     <span class="material-symbols-outlined text-lg">send</span>
                 </button>
@@ -812,27 +683,27 @@
                             </tr>
                             <tr>
                                 <th class="py-2.5 px-3.5 font-semibold text-slate-600">Họ tên bệnh nhân</th>
-                                <td id="bsm-ho-ten" class="py-2.5 px-3.5 font-bold text-slate-800 uppercase">CAO TRUNG</td>
+                                <td id="bsm-ho-ten" class="py-2.5 px-3.5 font-bold text-slate-800 uppercase">-</td>
                             </tr>
                             <tr>
                                 <th class="py-2.5 px-3.5 font-semibold text-slate-600">Số điện thoại</th>
-                                <td id="bsm-sdt" class="py-2.5 px-3.5 font-medium text-slate-700">0987691004</td>
+                                <td id="bsm-sdt" class="py-2.5 px-3.5 font-medium text-slate-700">-</td>
                             </tr>
                             <tr>
                                 <th class="py-2.5 px-3.5 font-semibold text-slate-600">Chuyên khoa khám</th>
-                                <td id="bsm-chuyen-khoa" class="py-2.5 px-3.5 font-bold text-emerald-700">Khoa Cơ - Xương - Khớp (P106)</td>
+                                <td id="bsm-chuyen-khoa" class="py-2.5 px-3.5 font-bold text-emerald-700">-</td>
                             </tr>
                             <tr>
                                 <th class="py-2.5 px-3.5 font-semibold text-slate-600">Bác sĩ khám</th>
-                                <td id="bsm-bac-si" class="py-2.5 px-3.5 font-bold text-sky-700">BS.CKI Trần Ngọc Sơn</td>
+                                <td id="bsm-bac-si" class="py-2.5 px-3.5 font-bold text-sky-700">-</td>
                             </tr>
                             <tr>
                                 <th class="py-2.5 px-3.5 font-semibold text-slate-600">Ngày & Giờ hẹn</th>
-                                <td id="bsm-thoi-gian" class="py-2.5 px-3.5 font-semibold text-slate-800">2026-11-20 • Ca Sáng (07:00 - 11:30)</td>
+                                <td id="bsm-thoi-gian" class="py-2.5 px-3.5 font-semibold text-slate-800">-</td>
                             </tr>
                             <tr>
                                 <th class="py-2.5 px-3.5 font-semibold text-slate-600">Triệu chứng</th>
-                                <td id="bsm-trieu-chung" class="py-2.5 px-3.5 text-slate-600">Khám lâm sàng theo lịch hẹn</td>
+                                <td id="bsm-trieu-chung" class="py-2.5 px-3.5 text-slate-600">-</td>
                             </tr>
                             <tr class="bg-slate-50">
                                 <th class="py-2.5 px-3.5 font-semibold text-slate-600">Quầy tiếp nhận</th>

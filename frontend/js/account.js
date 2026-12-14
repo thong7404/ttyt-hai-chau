@@ -398,7 +398,7 @@ function clearPatientRecordFilters() {
 }
 
 /**
- * 10. Hàm vẽ danh sách Hồ sơ bệnh án điện tử
+ * 10. Hàm vẽ danh sách Hồ sơ bệnh án điện tử (có cộng tổng khi có từ 2 hóa đơn trở lên)
  */
 function renderMedicalRecordsFromMySql(records) {
     const container = document.getElementById("records-list-container");
@@ -462,14 +462,30 @@ function renderMedicalRecordsFromMySql(records) {
             </div>
         ` : "";
 
-        const hoaDonHtml = invoicesList.map(hd => `
+        let hoaDonHtml = invoicesList.map(hd => `
             <div class="mt-2.5 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs space-y-1">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span><b>Hóa đơn #${hd.ma_hoa_don}</b> • Tổng tiền gốc: <b>${Number(hd.tong_tien_goc).toLocaleString("vi-VN")}đ</b></span>
-                    <span class="text-emerald-800 font-bold">BHYT chi trả: ${Number(hd.tien_bhyt_chi_tra).toLocaleString("vi-VN")}đ | Bệnh nhân trả: ${Number(hd.tien_benh_nhan_tra).toLocaleString("vi-VN")}đ</span>
+                    <span><b>Hóa đơn #${hd.ma_hoa_don}</b> • Tổng tiền gốc: <b>${Number(hd.tong_tien_goc || 0).toLocaleString("vi-VN")}đ</b></span>
+                    <span class="text-emerald-800 font-bold">BHYT chi trả: ${Number(hd.tien_bhyt_chi_tra || 0).toLocaleString("vi-VN")}đ | Bệnh nhân trả: ${Number(hd.tien_benh_nhan_tra || 0).toLocaleString("vi-VN")}đ</span>
                 </div>
             </div>
         `).join("");
+
+        // Nếu hồ sơ có từ 2 hóa đơn trở lên (VD: Đợt 1 CLS + Đợt 2 Khám & Thuốc) -> hiện thêm dòng Tổng cộng
+        if (invoicesList.length >= 2) {
+            const sumGoc = invoicesList.reduce((sum, hd) => sum + Number(hd.tong_tien_goc || 0), 0);
+            const sumBhyt = invoicesList.reduce((sum, hd) => sum + Number(hd.tien_bhyt_chi_tra || 0), 0);
+            const sumBn = invoicesList.reduce((sum, hd) => sum + Number(hd.tien_benh_nhan_tra || 0), 0);
+
+            hoaDonHtml += `
+                <div class="mt-2.5 p-3.5 rounded-lg bg-teal-700 text-white text-xs shadow-2xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-extrabold uppercase tracking-wide">Tổng cộng (${invoicesList.length} hóa đơn) • Tổng tiền gốc: ${sumGoc.toLocaleString("vi-VN")}đ</span>
+                        <span class="font-extrabold">Tổng BHYT chi trả: ${sumBhyt.toLocaleString("vi-VN")}đ | Tổng bệnh nhân trả: <span class="text-amber-300 text-sm">${sumBn.toLocaleString("vi-VN")}đ</span></span>
+                    </div>
+                </div>
+            `;
+        }
 
         return `
             <div class="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">

@@ -61,7 +61,7 @@
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
                     MySQL Trực Tuyến (ttyt_haichau_db)
                 </span>
-                <span class="hidden md:inline">✉️ ttythaichau@danang.gov.vn</span>
+                <span class="hidden md:inline">ttythaichau@danang.gov.vn</span>
             </div>
         </div>
     </div>
@@ -162,53 +162,6 @@
 
     <!-- KHÔNG GIAN LÀM VIỆC CỦA KẾ TOÁN -->
     <main class="flex-1 max-w-[1440px] w-full mx-auto px-4 lg:px-8 py-6 space-y-6">
-
-        <!-- 4 Thẻ KPI Tài chính Viện phí -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
-                <div>
-                    <span class="text-[11px] font-bold text-slate-500 uppercase">Chờ thu phí Cận lâm sàng</span>
-                    <div id="acc-stat-unpaid-cls" class="font-heading text-2xl font-extrabold text-amber-600 mt-1">0 chỉ định</div>
-                    <span class="text-[11px] text-amber-700 font-semibold">Thu xong đẩy sang Phòng CLS (P201–P206)</span>
-                </div>
-                <div class="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                    <span class="material-symbols-outlined text-2xl">biotech</span>
-                </div>
-            </div>
-
-            <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
-                <div>
-                    <span class="text-[11px] font-bold text-slate-500 uppercase">Chờ thu Khám & Đơn thuốc</span>
-                    <div id="acc-stat-unpaid-inv" class="font-heading text-2xl font-extrabold text-rose-600 mt-1">0 hóa đơn</div>
-                    <span class="text-[11px] text-rose-700 font-semibold">Thu xong mở khóa Quầy Dược P105</span>
-                </div>
-                <div class="w-11 h-11 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
-                    <span class="material-symbols-outlined text-2xl">prescriptions</span>
-                </div>
-            </div>
-
-            <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
-                <div>
-                    <span class="text-[11px] font-bold text-slate-500 uppercase">Quỹ BHYT Chi Trả (80%)</span>
-                    <div id="acc-stat-bhyt-paid" class="font-heading text-2xl font-extrabold text-teal-700 mt-1">0đ</div>
-                    <span class="text-[11px] text-emerald-700 font-semibold">Bảo hiểm Y tế thanh toán</span>
-                </div>
-                <div class="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center">
-                    <span class="material-symbols-outlined text-2xl">health_and_safety</span>
-                </div>
-            </div>
-
-            <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
-                <div>
-                    <span class="text-[11px] font-bold text-slate-500 uppercase">Thực Thu Bệnh Nhân Đồng Chi Trả</span>
-                    <div id="acc-stat-patient-paid" class="font-heading text-2xl font-extrabold text-emerald-700 mt-1">0đ</div>
-                    <span class="text-[11px] text-slate-500 font-semibold">Tổng tiền mặt / VietQR đã thu</span>
-                </div>
-                <div class="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                    <span class="material-symbols-outlined text-2xl">paid</span>
-                </div>
-            </div>
-        </div>
 
         <!-- Thanh tiêu đề trang hiện tại -->
         <div class="hospital-card rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -333,37 +286,88 @@
             <div id="acc-exam-invoices-list" class="space-y-3.5"></div>
         </section>
 
-        <!-- VIEW 3: SỔ HÓA ĐƠN TỔNG HỢP & ĐỐI SOÁT QUỸ BHYT -->
-        <section id="acc-view-ledger" class="hidden hospital-card rounded-2xl p-6 space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                <div>
-                    <h3 class="font-heading text-base font-extrabold text-teal-950">Sổ Quản Lý Hóa Đơn Viện Phí & Quyết Toán BHYT</h3>
-                    <p class="text-xs text-slate-500">Toàn bộ hóa đơn Đợt 1 (CLS) và Đợt 2 (Khám & Thuốc) đồng bộ theo thời gian thực</p>
+        <!-- VIEW 3: SỔ HÓA ĐƠN TỔNG HỢP & ĐỐI SOÁT QUỸ BHYT (GỒM 4 THẺ KPI) -->
+        <section id="acc-view-ledger" class="hidden space-y-5">
+
+            <!-- 4 Thẻ KPI Tài chính Viện phí (Chỉ hiển thị ở Sổ hóa đơn & Quỹ BHYT) -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
+                    <div>
+                        <span class="text-[11px] font-bold text-slate-500 uppercase">Chờ thu phí Cận lâm sàng</span>
+                        <div id="acc-stat-unpaid-cls" class="font-heading text-2xl font-extrabold text-amber-600 mt-1">0 chỉ định</div>
+                        <span class="text-[11px] text-amber-700 font-semibold">Thu xong đẩy sang Phòng CLS (P201–P206)</span>
+                    </div>
+                    <div class="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                        <span class="material-symbols-outlined text-2xl">biotech</span>
+                    </div>
                 </div>
-                <button type="button" onclick="exportInvoicesCsv()"
-                        class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition">
-                    <span class="material-symbols-outlined text-base">download</span>
-                    <span>Xuất Báo Cáo Doanh Thu (Excel/CSV)</span>
-                </button>
+
+                <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
+                    <div>
+                        <span class="text-[11px] font-bold text-slate-500 uppercase">Chờ thu Khám & Đơn thuốc</span>
+                        <div id="acc-stat-unpaid-inv" class="font-heading text-2xl font-extrabold text-rose-600 mt-1">0 hóa đơn</div>
+                        <span class="text-[11px] text-rose-700 font-semibold">Thu xong mở khóa Quầy Dược P105</span>
+                    </div>
+                    <div class="w-11 h-11 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
+                        <span class="material-symbols-outlined text-2xl">prescriptions</span>
+                    </div>
+                </div>
+
+                <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
+                    <div>
+                        <span class="text-[11px] font-bold text-slate-500 uppercase">Quỹ BHYT Chi Trả (80%)</span>
+                        <div id="acc-stat-bhyt-paid" class="font-heading text-2xl font-extrabold text-teal-700 mt-1">0đ</div>
+                        <span class="text-[11px] text-emerald-700 font-semibold">Bảo hiểm Y tế thanh toán</span>
+                    </div>
+                    <div class="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center">
+                        <span class="material-symbols-outlined text-2xl">health_and_safety</span>
+                    </div>
+                </div>
+
+                <div class="hospital-card p-4 rounded-2xl flex items-center justify-between">
+                    <div>
+                        <span class="text-[11px] font-bold text-slate-500 uppercase">Thực Thu Bệnh Nhân Đồng Chi Trả</span>
+                        <div id="acc-stat-patient-paid" class="font-heading text-2xl font-extrabold text-emerald-700 mt-1">0đ</div>
+                        <span class="text-[11px] text-slate-500 font-semibold">Tổng tiền mặt / VietQR đã thu</span>
+                    </div>
+                    <div class="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                        <span class="material-symbols-outlined text-2xl">paid</span>
+                    </div>
+                </div>
             </div>
 
-            <div class="overflow-x-auto">
-                <table class="w-full text-left border-collapse text-xs">
-                    <thead>
-                        <tr class="bg-slate-100 text-slate-700 uppercase font-bold border-b border-slate-200">
-                            <th class="p-3.5">Mã Hóa Đơn</th>
-                            <th class="p-3.5">Bệnh nhân / Hồ sơ</th>
-                            <th class="p-3.5">Phương thức & STK Viện</th>
-                            <th class="p-3.5">Tổng chi phí</th>
-                            <th class="p-3.5">BHYT chi trả</th>
-                            <th class="p-3.5">Bệnh nhân trả</th>
-                            <th class="p-3.5">Thời gian thu</th>
-                            <th class="p-3.5">Trạng thái</th>
-                        </tr>
-                    </thead>
-                    <tbody id="acc-ledger-tbody" class="divide-y divide-slate-200"></tbody>
-                </table>
+            <div class="hospital-card rounded-2xl p-6 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div>
+                        <h3 class="font-heading text-base font-extrabold text-teal-950">Sổ Quản Lý Hóa Đơn Viện Phí & Quyết Toán BHYT</h3>
+                        <p class="text-xs text-slate-500">Toàn bộ hóa đơn Đợt 1 (CLS) và Đợt 2 (Khám & Thuốc) đồng bộ theo kỳ tuần / tháng / năm</p>
+                    </div>
+                    <button type="button" onclick="exportInvoicesCsv()"
+                            class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition">
+                        <span class="material-symbols-outlined text-base">download</span>
+                        <span>Xuất Báo Cáo Doanh Thu (Excel/CSV)</span>
+                    </button>
+                </div>
+
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-xs">
+                        <thead>
+                            <tr class="bg-slate-100 text-slate-700 uppercase font-bold border-b border-slate-200">
+                                <th class="p-3.5">Mã Hóa Đơn</th>
+                                <th class="p-3.5">Bệnh nhân / Hồ sơ</th>
+                                <th class="p-3.5">Phương thức & STK Viện</th>
+                                <th class="p-3.5">Tổng chi phí</th>
+                                <th class="p-3.5">BHYT chi trả</th>
+                                <th class="p-3.5">Bệnh nhân trả</th>
+                                <th class="p-3.5">Thời gian thu</th>
+                                <th class="p-3.5">Trạng thái</th>
+                            </tr>
+                        </thead>
+                        <tbody id="acc-ledger-tbody" class="divide-y divide-slate-200"></tbody>
+                    </table>
+                </div>
             </div>
+
         </section>
 
     </main>

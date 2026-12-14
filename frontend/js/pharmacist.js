@@ -1,10 +1,16 @@
 const PHARMACIST_API_BASE = "http://127.0.0.1:8000/api/pharmacist";
 
+const PHARMACIST_PAGE_SIZE = 10;
+
 let cachedPharmacistData = null;
 let currentSelectedPrescription = null;
 let pharmacistQueueFilter = "ALL";
 let pharmModalCloseCallback = null;
 let pendingStockMed = null;
+
+let pharmQueueCurrentPage = 1;
+let pharmInventoryCurrentPage = 1;
+let pharmHistoryCurrentPage = 1;
 
 function getCurrentUser() {
     try {
@@ -25,9 +31,109 @@ function getInitials(name) {
     return clean.substring(0, 2).toUpperCase();
 }
 
+function escapePharmHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = String(str ?? "");
+    return div.innerHTML;
+}
+
+function formatPharmVnd(amount) {
+    return Number(amount || 0).toLocaleString("vi-VN") + "đ";
+}
+
 function extractPrescriptionDateYmd(p) {
     const raw = p.thoi_gian_ke_don || p.thoi_gian_cap_thuoc || p.thoi_gian_tiep_nhan || "";
     return String(raw).substring(0, 10);
+}
+
+function extractDispensedDateYmd(p) {
+    const raw = p.thoi_gian_cap_thuoc || p.thoi_gian_ke_don || "";
+    return String(raw).substring(0, 10);
+}
+
+function getMedicineUnitPrice(item) {
+    if (item && item.don_gia_luc_ke !== undefined && item.don_gia_luc_ke !== null && Number(item.don_gia_luc_ke) > 0) {
+        return Number(item.don_gia_luc_ke);
+    }
+    if (item && item.don_gia_thuoc !== undefined && item.don_gia_thuoc !== null && Number(item.don_gia_thuoc) > 0) {
+        return Number(item.don_gia_thuoc);
+    }
+    const med = (cachedPharmacistData?.medicines || []).find(m => String(m.ma_thuoc) === String(item?.ma_thuoc));
+    return med ? Number(med.don_gia_thuoc || 0) : 0;
+}
+
+/**
+ * Vẽ thanh phân trang dùng chung (10 dòng / trang) cho cả 3 bảng của Dược sĩ
+ */
+function renderPharmacistPagination(tbodyId, paginationId, totalItems, currentPage, pageSize, pageFnName, itemLabel = "dòng") {
+    const tbody = document.getElementById(tbodyId);
+    if (!tbody) return;
+    const tableWrap = tbody.closest(".overflow-x-auto") || tbody.closest("table");
+    if (!tableWrap) return;
+
+    let pagerEl = document.getElementById(paginationId);
+    if (!pagerEl) {
+        pagerEl = document.createElement("div");
+        pagerEl.id = paginationId;
+        tableWrap.insertAdjacentElement("afterend", pagerEl);
+    }
+
+    if (totalItems === 0) {
+        pagerEl.className = "hidden";
+        pagerEl.innerHTML = "";
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+    const startItem = (safePage - 1) * pageSize + 1;
+    const endItem = Math.min(safePage * pageSize, totalItems);
+
+    const pages = [];
+    for (let p = 1; p <= totalPages; p++) {
+        if (p === 1 || p === totalPages || (p >= safePage - 1 && p <= safePage + 1)) {
+            pages.push(p);
+        } else if (pages[pages.length - 1] !== "...") {
+            pages.push("...");
+        }
+    }
+
+    const pageBtnsHtml = pages.map(p => {
+        if (p === "...") {
+            return `<span class="px-2 py-1 text-slate-400 font-bold">...</span>`;
+        }
+        const isActive = p === safePage;
+        return `
+            <button type="button" onclick="${pageFnName}(${p})"
+                    class="min-w-[32px] h-8 px-2.5 rounded-lg text-xs font-bold transition ${
+                        isActive
+                            ? "bg-teal-600 text-white shadow-2xs"
+                            : "bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200"
+                    }">
+                ${p}
+            </button>
+        `;
+    }).join("");
+
+    pagerEl.className = "pt-3 mt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs";
+    pagerEl.innerHTML = `
+        <div class="text-slate-500 font-semibold">
+            Hiển thị <b class="text-slate-800">${startItem}–${endItem}</b> / <b class="text-slate-800">${totalItems}</b> ${itemLabel} (Trang ${safePage}/${totalPages})
+        </div>
+        ${totalPages > 1 ? `
+            <div class="flex items-center gap-1.5">
+                <button type="button" onclick="${pageFnName}(${safePage - 1})" ${safePage <= 1 ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang trước
+                </button>
+                ${pageBtnsHtml}
+                <button type="button" onclick="${pageFnName}(${safePage + 1})" ${safePage >= totalPages ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang sau
+                </button>
+            </div>
+        ` : ""}
+    `;
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -60,6 +166,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     ensurePharmacistConfirmModalDOM();
     ensureQuickStockModalDOM();
+    ensureHistoryExportControlsDOM();
+    ensureDispensedReportModalDOM();
     loadPharmacistDashboard();
 });
 
@@ -115,6 +223,8 @@ function openPharmacistMenu(menuKey) {
         activeTopNav = "history";
         if (historySection) historySection.classList.remove("hidden");
         if (titleEl) titleEl.textContent = "SỔ NHẬT KÝ LỊCH SỬ CẤP PHÁT ĐƠN THUỐC";
+        ensureHistoryExportControlsDOM();
+        renderPharmacistHistoryTable(false);
     }
 
     const navConfigs = [
@@ -280,9 +390,9 @@ async function loadPharmacistDashboard() {
         document.getElementById("badge-pharm-meds").textContent = meds.length;
         document.getElementById("badge-pharm-done").textContent = doneList.length;
 
-        renderPharmacistQueueList();
-        renderPharmacistInventoryTable();
-        renderPharmacistHistoryTable();
+        renderPharmacistQueueList(false);
+        renderPharmacistInventoryTable(false);
+        renderPharmacistHistoryTable(false);
 
         if (currentSelectedPrescription) {
             const updated = allPres.find(p => String(p.ma_don_thuoc) === String(currentSelectedPrescription.ma_don_thuoc));
@@ -299,7 +409,7 @@ function setPharmacistQueueFilter(mode) {
     if (selectEl && selectEl.value !== mode) {
         selectEl.value = mode;
     }
-    renderPharmacistQueueList();
+    renderPharmacistQueueList(true);
 }
 
 function clearPharmacistQueueFilters() {
@@ -313,10 +423,17 @@ function clearPharmacistQueueFilters() {
     setPharmacistQueueFilter("ALL");
 }
 
-function renderPharmacistQueueList() {
+function goToPharmacistQueuePage(page) {
+    pharmQueueCurrentPage = Math.max(1, page);
+    renderPharmacistQueueList(false);
+}
+
+function renderPharmacistQueueList(resetPage = true) {
     if (!cachedPharmacistData) return;
     const tbody = document.getElementById("pharm-queue-tbody");
     if (!tbody) return;
+
+    if (resetPage) pharmQueueCurrentPage = 1;
 
     const keyword = (document.getElementById("pharm-queue-search")?.value || "").toLowerCase().trim();
     const dateFilter = document.getElementById("pharm-queue-date")?.value || "";
@@ -363,10 +480,24 @@ function renderPharmacistQueueList() {
                 </td>
             </tr>
         `;
+        renderPharmacistPagination(
+            "pharm-queue-tbody",
+            "pharm-queue-pagination",
+            0,
+            1,
+            PHARMACIST_PAGE_SIZE,
+            "goToPharmacistQueuePage",
+            "đơn thuốc"
+        );
         return;
     }
 
-    tbody.innerHTML = filtered.map(p => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PHARMACIST_PAGE_SIZE));
+    if (pharmQueueCurrentPage > totalPages) pharmQueueCurrentPage = totalPages;
+    const startIdx = (pharmQueueCurrentPage - 1) * PHARMACIST_PAGE_SIZE;
+    const pageRows = filtered.slice(startIdx, startIdx + PHARMACIST_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(p => {
         const isDispensed = p.trang_thai_cap_thuoc === "DaCapThuoc";
         const isPaid = p.trang_thai_thanh_toan === "DaThu";
         const medCount = p.items ? p.items.length : 0;
@@ -423,6 +554,16 @@ function renderPharmacistQueueList() {
             </tr>
         `;
     }).join("");
+
+    renderPharmacistPagination(
+        "pharm-queue-tbody",
+        "pharm-queue-pagination",
+        filtered.length,
+        pharmQueueCurrentPage,
+        PHARMACIST_PAGE_SIZE,
+        "goToPharmacistQueuePage",
+        "đơn thuốc"
+    );
 }
 
 function selectPrescriptionForDispense(maDonThuoc) {
@@ -542,18 +683,212 @@ async function submitConfirmDispense() {
     }
 }
 
+/**
+ * Dựng mẫu HTML Phiếu Cấp Phát & Hướng Dẫn Sử Dụng Thuốc chuẩn A4 cho 1 đơn thuốc
+ */
+function buildSinglePrescriptionSlipHtml(pres) {
+    const user = getCurrentUser();
+    const pharmName = (user && user.ho_ten) ? user.ho_ten : "DS. Trần Quốc Bảo";
+    const items = pres.items || [];
+    const now = new Date();
+    const ngayIn = `Ngày ${String(now.getDate()).padStart(2, "0")} tháng ${String(now.getMonth() + 1).padStart(2, "0")} năm ${now.getFullYear()}`;
+    const isDispensed = pres.trang_thai_cap_thuoc === "DaCapThuoc";
+
+    let tongTien = 0;
+    const rowsHtml = items.length === 0
+        ? `<tr><td colspan="6" style="padding:8px; border:1px solid #94a3b8; text-align:center; color:#64748b; font-style:italic;">Không có chi tiết thuốc</td></tr>`
+        : items.map((it, idx) => {
+            const donGia = getMedicineUnitPrice(it);
+            const thanhTien = Number(it.so_luong || 0) * donGia;
+            tongTien += thanhTien;
+            return `
+                <tr>
+                    <td style="padding:7px; border:1px solid #94a3b8; text-align:center;">${idx + 1}</td>
+                    <td style="padding:7px; border:1px solid #94a3b8;">
+                        <b>${escapePharmHtml(it.ten_thuoc || it.ma_thuoc)}</b>
+                        ${it.hoat_chat ? `<br/><span style="font-size:10.5pt; color:#475569;">(${escapePharmHtml(it.hoat_chat)})</span>` : ""}
+                    </td>
+                    <td style="padding:7px; border:1px solid #94a3b8; text-align:center;"><b>${it.so_luong || 0}</b> ${escapePharmHtml(it.don_vi_tinh || "Viên")}</td>
+                    <td style="padding:7px; border:1px solid #94a3b8;">${escapePharmHtml(it.lieu_dung_huong_dan || "-")}</td>
+                    <td style="padding:7px; border:1px solid #94a3b8; text-align:right;">${donGia.toLocaleString("vi-VN")}đ</td>
+                    <td style="padding:7px; border:1px solid #94a3b8; text-align:right; font-weight:bold;">${thanhTien.toLocaleString("vi-VN")}đ</td>
+                </tr>
+            `;
+        }).join("") + `
+            <tr style="background:#f1f5f9; font-weight:bold;">
+                <td colspan="5" style="padding:8px; border:1px solid #94a3b8; text-align:right;">TỔNG GIÁ TRỊ ĐƠN THUỐC:</td>
+                <td style="padding:8px; border:1px solid #94a3b8; text-align:right; color:#0f766e;">${tongTien.toLocaleString("vi-VN")}đ</td>
+            </tr>
+        `;
+
+    return `
+        <div style="font-family: 'Times New Roman', Times, serif; color: #0f172a; font-size: 12.5pt; line-height: 1.45;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse; margin-bottom:12px;">
+                <tr>
+                    <td width="58%" style="vertical-align:top;">
+                        <div style="font-size:11pt; font-weight:bold;">SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG</div>
+                        <div style="font-size:12pt; font-weight:bold; color:#0f766e;">TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</div>
+                        <div style="font-size:10pt; color:#475569;">Quầy Dược - Cấp Phát Thuốc BHYT (Phòng P105) • ĐT: (0236) 3822 292</div>
+                    </td>
+                    <td width="42%" style="vertical-align:top; text-align:right; font-size:11pt;">
+                        <div><b>Mã đơn thuốc:</b> #${escapePharmHtml(pres.ma_don_thuoc)}</div>
+                        <div><b>Hồ sơ khám:</b> #${escapePharmHtml(pres.ma_ho_so_kham || "-")}</div>
+                        <div><b>Trạng thái:</b> ${isDispensed ? "Đã cấp phát thuốc" : "Chờ cấp phát"}</div>
+                    </td>
+                </tr>
+            </table>
+
+            <div style="text-align:center; margin:12px 0 16px;">
+                <div style="font-size:15.5pt; font-weight:bold; text-transform:uppercase;">PHIẾU CẤP PHÁT & HƯỚNG DẪN SỬ DỤNG THUỐC</div>
+                <div style="font-size:11pt; color:#0f766e; font-weight:bold; margin-top:3px;">
+                    Thời gian cấp phát: ${escapePharmHtml(pres.thoi_gian_cap_thuoc || pres.thoi_gian_ke_don || "-")}
+                </div>
+            </div>
+
+            <table width="100%" cellpadding="4" cellspacing="0" style="border-collapse:collapse; font-size:12pt; margin-bottom:14px;">
+                <tr>
+                    <td width="52%"><b>Họ và tên người bệnh:</b> <span style="text-transform:uppercase;">${escapePharmHtml(pres.ten_benh_nhan || "-")}</span></td>
+                    <td width="48%"><b>Mã bệnh nhân:</b> #${escapePharmHtml(pres.ma_benh_nhan || "-")}</td>
+                </tr>
+                <tr>
+                    <td><b>Ngày sinh / Giới tính:</b> ${pres.ngay_sinh ? escapePharmHtml(String(pres.ngay_sinh).substring(0, 10)) : "-"} (${escapePharmHtml(pres.gioi_tinh || "-")})</td>
+                    <td><b>Số định danh VNeID:</b> ${escapePharmHtml(pres.vneid || "-")}</td>
+                </tr>
+                <tr>
+                    <td><b>Số điện thoại:</b> ${escapePharmHtml(pres.so_dien_thoai || "-")}</td>
+                    <td><b>Thẻ BHYT:</b> ${escapePharmHtml(pres.so_the_bhyt || "Không có BHYT")}</td>
+                </tr>
+                <tr>
+                    <td colspan="2"><b>Bác sĩ kê đơn:</b> ${escapePharmHtml(pres.ten_bac_si || "-")} • Phòng ${escapePharmHtml(pres.so_phong || "P102")} (${escapePharmHtml(pres.ten_khoa || "")})</td>
+                </tr>
+                <tr>
+                    <td colspan="2"><b>Chẩn đoán xác định:</b> <b>${escapePharmHtml(pres.ket_luan_chan_doan || "Điều trị ngoại trú")}</b></td>
+                </tr>
+                <tr>
+                    <td colspan="2"><b>Tiền sử dị ứng thuốc:</b> ${escapePharmHtml(pres.tien_su_di_ung_benh_nen || "Không ghi nhận")}</td>
+                </tr>
+            </table>
+
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse; font-size:11.5pt; margin-bottom:14px;">
+                <thead>
+                    <tr style="background:#0f766e; color:#ffffff; font-weight:bold;">
+                        <th style="padding:7px; border:1px solid #0f766e; width:7%;">STT</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:left; width:28%;">Tên thuốc & Hoạt chất</th>
+                        <th style="padding:7px; border:1px solid #0f766e; width:13%;">Số lượng</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:left;">Liều dùng & Cách uống</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:right; width:13%;">Đơn giá</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:right; width:14%;">Thành tiền</th>
+                    </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
+
+            <div style="font-size:11.5pt; margin-bottom:18px;">
+                <b>Lời dặn của Bác sĩ / Dược sĩ:</b> ${escapePharmHtml(pres.loi_dan_bac_si || pres.ghi_chu_don_thuoc || "Uống thuốc đúng liều sau ăn no.")}
+            </div>
+
+            <table width="100%" cellpadding="4" cellspacing="0" style="border-collapse:collapse; font-size:12pt; margin-top:12px;">
+                <tr>
+                    <td width="50%" style="text-align:center; vertical-align:top;">
+                        <b>NGƯỜI NHẬN THUỐC</b><br/>
+                        <span style="font-size:10.5pt; font-style:italic;">(Ký và ghi rõ họ tên)</span>
+                    </td>
+                    <td width="50%" style="text-align:center; vertical-align:top;">
+                        <span style="font-size:11pt; font-style:italic;">Đà Nẵng, ${ngayIn}</span><br/>
+                        <b>DƯỢC SĨ CẤP PHÁT (QUẦY P105)</b><br/>
+                        <span style="font-size:10.5pt; font-style:italic;">(Ký và ghi rõ họ tên)</span><br/><br/><br/><br/>
+                        <b>${escapePharmHtml(pharmName)}</b>
+                    </td>
+                </tr>
+            </table>
+        </div>
+    `;
+}
+
+function exportSingleDispensedSlipWord(maDonThuoc) {
+    if (!cachedPharmacistData) return;
+    const pres = (cachedPharmacistData.prescriptions || []).find(p => String(p.ma_don_thuoc) === String(maDonThuoc));
+    if (!pres) {
+        showPharmacistNoticeModal("Không Tìm Thấy Đơn Thuốc", `Không tìm thấy đơn thuốc #${maDonThuoc}!`, true);
+        return;
+    }
+
+    const bodyHtml = buildSinglePrescriptionSlipHtml(pres);
+    const wordDoc = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:w="urn:schemas-microsoft-com:office:word"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+            <meta charset="utf-8"/>
+            <title>Phieu_Cap_Phat_Thuoc_${pres.ma_don_thuoc}</title>
+            <style>
+                @page { size: A4 portrait; margin: 16mm; }
+                body { margin: 0; padding: 0; }
+            </style>
+        </head>
+        <body>${bodyHtml}</body>
+        </html>
+    `;
+
+    const blob = new Blob(["\uFEFF" + wordDoc], { type: "application/msword;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Phieu_Cap_Phat_Thuoc_${pres.ma_don_thuoc}_${pres.ma_benh_nhan || "BN"}.doc`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function printCurrentPrescriptionSlip() {
     if (!currentSelectedPrescription) {
         showPharmacistNoticeModal("Chưa Chọn Đơn Thuốc", "Vui lòng chọn một đơn thuốc để in phiếu hướng dẫn!", true);
         return;
     }
-    window.print();
+    const bodyHtml = buildSinglePrescriptionSlipHtml(currentSelectedPrescription);
+    const printWin = window.open("", "_blank", "width=900,height=760");
+    if (!printWin) {
+        window.print();
+        return;
+    }
+
+    printWin.document.write(`
+        <!DOCTYPE html>
+        <html lang="vi">
+        <head>
+            <meta charset="utf-8"/>
+            <title>Phiếu Cấp Phát Thuốc #${currentSelectedPrescription.ma_don_thuoc}</title>
+            <style>
+                @page { size: A4 portrait; margin: 15mm; }
+                body { margin: 0; padding: 16px; background: #fff; }
+            </style>
+        </head>
+        <body>
+            <div style="max-width:780px; margin:0 auto;">${bodyHtml}</div>
+            <script>
+                window.onload = function() {
+                    setTimeout(function() { window.print(); }, 300);
+                };
+            </script>
+        </body>
+        </html>
+    `);
+    printWin.document.close();
 }
 
-function renderPharmacistInventoryTable() {
+// =========================================================================
+// QUẢN LÝ KHO THUỐC BHYT (10 DÒNG / TRANG)
+// =========================================================================
+function goToPharmacistInventoryPage(page) {
+    pharmInventoryCurrentPage = Math.max(1, page);
+    renderPharmacistInventoryTable(false);
+}
+
+function renderPharmacistInventoryTable(resetPage = true) {
     if (!cachedPharmacistData) return;
     const tbody = document.getElementById("pharm-inventory-tbody");
     if (!tbody) return;
+
+    if (resetPage) pharmInventoryCurrentPage = 1;
 
     const keyword = (document.getElementById("pharm-stock-search")?.value || "").toLowerCase().trim();
 
@@ -564,7 +899,26 @@ function renderPharmacistInventoryTable() {
                (m.hoat_chat || "").toLowerCase().includes(keyword);
     });
 
-    tbody.innerHTML = list.map(m => {
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400">Không tìm thấy thuốc nào khớp với từ khóa tìm kiếm.</td></tr>`;
+        renderPharmacistPagination(
+            "pharm-inventory-tbody",
+            "pharm-inventory-pagination",
+            0,
+            1,
+            PHARMACIST_PAGE_SIZE,
+            "goToPharmacistInventoryPage",
+            "loại thuốc"
+        );
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(list.length / PHARMACIST_PAGE_SIZE));
+    if (pharmInventoryCurrentPage > totalPages) pharmInventoryCurrentPage = totalPages;
+    const startIdx = (pharmInventoryCurrentPage - 1) * PHARMACIST_PAGE_SIZE;
+    const pageRows = list.slice(startIdx, startIdx + PHARMACIST_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(m => {
         const isLow = Number(m.so_luong_ton_kho) < 50;
         return `
             <tr class="hover:bg-slate-50">
@@ -593,6 +947,16 @@ function renderPharmacistInventoryTable() {
             </tr>
         `;
     }).join("");
+
+    renderPharmacistPagination(
+        "pharm-inventory-tbody",
+        "pharm-inventory-pagination",
+        list.length,
+        pharmInventoryCurrentPage,
+        PHARMACIST_PAGE_SIZE,
+        "goToPharmacistInventoryPage",
+        "loại thuốc"
+    );
 }
 
 function editPharmacistMedById(maThuoc) {
@@ -693,21 +1057,119 @@ async function confirmQuickStockSubmit() {
     }
 }
 
-function renderPharmacistHistoryTable() {
-    if (!cachedPharmacistData) return;
-    const tbody = document.getElementById("pharm-history-tbody");
-    if (!tbody) return;
+// =========================================================================
+// SỔ NHẬT KÝ CẤP PHÁT (10 DÒNG / TRANG) & HỆ THỐNG XUẤT FILE THUỐC ĐÃ CẤP PHÁT
+// =========================================================================
+function ensureHistoryExportControlsDOM() {
+    const searchInput = document.getElementById("pharm-history-search");
+    if (!searchInput || !searchInput.parentElement) return;
 
+    const toolbar = searchInput.parentElement;
+    toolbar.classList.add("flex-wrap");
+
+    // 1. Thêm bộ lọc Trạng thái cấp phát ngay trước ô tìm kiếm
+    if (!document.getElementById("pharm-history-status-filter")) {
+        const statusSel = document.createElement("select");
+        statusSel.id = "pharm-history-status-filter";
+        statusSel.className = "h-10 px-3 rounded-xl border-slate-300 bg-white text-xs font-bold text-slate-700";
+        statusSel.onchange = () => renderPharmacistHistoryTable(true);
+        statusSel.innerHTML = `
+            <option value="ALL">-- Tất cả trạng thái --</option>
+            <option value="DaCapThuoc">Chỉ đơn Đã cấp thuốc</option>
+            <option value="ChoCapThuoc">Chỉ đơn Chờ cấp</option>
+        `;
+        toolbar.insertBefore(statusSel, searchInput);
+    }
+
+    // 2. Thêm bộ lọc Ngày cấp phát ngay trước ô tìm kiếm
+    if (!document.getElementById("pharm-history-date-filter")) {
+        const dateInput = document.createElement("input");
+        dateInput.id = "pharm-history-date-filter";
+        dateInput.type = "date";
+        dateInput.title = "Lọc theo ngày cấp phát";
+        dateInput.className = "h-10 px-3 rounded-xl border-slate-300 bg-white text-xs font-semibold text-slate-700";
+        dateInput.onchange = () => renderPharmacistHistoryTable(true);
+        toolbar.insertBefore(dateInput, searchInput);
+    }
+
+    // 3. Thêm nút "Xuất File Thuốc Đã Cấp" (Excel / Word / PDF) ngay cạnh nút CSV
+    if (!document.getElementById("btn-export-dispensed-file")) {
+        const btn = document.createElement("button");
+        btn.id = "btn-export-dispensed-file";
+        btn.type = "button";
+        btn.onclick = openDispensedMedicinesReportModal;
+        btn.className = "px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition whitespace-nowrap";
+        btn.innerHTML = `
+            <span class="material-symbols-outlined text-base">description</span>
+            <span>Xuất File Thuốc Đã Cấp</span>
+        `;
+        toolbar.appendChild(btn);
+    }
+}
+
+function getFilteredHistoryPrescriptions(onlyDispensed = false) {
+    if (!cachedPharmacistData) return [];
     const keyword = (document.getElementById("pharm-history-search")?.value || "").toLowerCase().trim();
-    const list = (cachedPharmacistData.prescriptions || []).filter(p => {
+    const statusFilter = onlyDispensed
+        ? "DaCapThuoc"
+        : (document.getElementById("pharm-history-status-filter")?.value || "ALL");
+    const dateFilter = document.getElementById("pharm-history-date-filter")?.value || "";
+
+    return (cachedPharmacistData.prescriptions || []).filter(p => {
+        if (statusFilter === "DaCapThuoc" && p.trang_thai_cap_thuoc !== "DaCapThuoc") return false;
+        if (statusFilter === "ChoCapThuoc" && p.trang_thai_cap_thuoc === "DaCapThuoc") return false;
+
+        if (dateFilter) {
+            const pDate = extractDispensedDateYmd(p);
+            if (pDate !== dateFilter) return false;
+        }
+
         if (!keyword) return true;
+        const itemsText = (p.items || []).map(i => `${i.ten_thuoc || ""} ${i.ma_thuoc || ""}`).join(" ").toLowerCase();
         return (p.ten_benh_nhan || "").toLowerCase().includes(keyword) ||
                String(p.ma_don_thuoc || "").toLowerCase().includes(keyword) ||
                String(p.ma_ho_so_kham || "").toLowerCase().includes(keyword) ||
-               (p.ket_luan_chan_doan || "").toLowerCase().includes(keyword);
+               (p.ket_luan_chan_doan || "").toLowerCase().includes(keyword) ||
+               itemsText.includes(keyword);
     });
+}
 
-    tbody.innerHTML = list.map(p => {
+function goToPharmacistHistoryPage(page) {
+    pharmHistoryCurrentPage = Math.max(1, page);
+    renderPharmacistHistoryTable(false);
+}
+
+function renderPharmacistHistoryTable(resetPage = true) {
+    if (!cachedPharmacistData) return;
+    ensureHistoryExportControlsDOM();
+
+    const tbody = document.getElementById("pharm-history-tbody");
+    if (!tbody) return;
+
+    if (resetPage) pharmHistoryCurrentPage = 1;
+
+    const list = getFilteredHistoryPrescriptions(false);
+
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">Không có đơn thuốc nào khớp với bộ lọc hiện tại.</td></tr>`;
+        renderPharmacistPagination(
+            "pharm-history-tbody",
+            "pharm-history-pagination",
+            0,
+            1,
+            PHARMACIST_PAGE_SIZE,
+            "goToPharmacistHistoryPage",
+            "đơn thuốc"
+        );
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(list.length / PHARMACIST_PAGE_SIZE));
+    if (pharmHistoryCurrentPage > totalPages) pharmHistoryCurrentPage = totalPages;
+    const startIdx = (pharmHistoryCurrentPage - 1) * PHARMACIST_PAGE_SIZE;
+    const pageRows = list.slice(startIdx, startIdx + PHARMACIST_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(p => {
         const isDispensed = p.trang_thai_cap_thuoc === "DaCapThuoc";
         const itemsSummary = (p.items || []).map(i => `${i.ten_thuoc} (${i.so_luong} ${i.don_vi_tinh})`).join(", ");
 
@@ -726,36 +1188,528 @@ function renderPharmacistHistoryTable() {
                 <td class="p-3.5 max-w-xs text-slate-700">${itemsSummary || "-"}</td>
                 <td class="p-3.5 text-slate-500">${p.thoi_gian_cap_thuoc || p.thoi_gian_ke_don || "-"}</td>
                 <td class="p-3.5">
-                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-block whitespace-nowrap ${isDispensed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-                        ${isDispensed ? 'Đã cấp thuốc' : 'Chờ cấp'}
-                    </span>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-block whitespace-nowrap ${isDispensed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                            ${isDispensed ? 'Đã cấp thuốc' : 'Chờ cấp'}
+                        </span>
+                        ${isDispensed ? `
+                            <button type="button" onclick="exportSingleDispensedSlipWord('${p.ma_don_thuoc}')"
+                                    class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-teal-600 text-teal-800 hover:text-white border border-teal-300 font-bold text-[10.5px] inline-flex items-center gap-1 transition whitespace-nowrap"
+                                    title="Xuất phiếu cấp phát thuốc dạng Word (.doc)">
+                                <span class="material-symbols-outlined text-xs">download</span>
+                                <span>Xuất phiếu</span>
+                            </button>
+                        ` : ""}
+                    </div>
                 </td>
             </tr>
         `;
     }).join("");
+
+    renderPharmacistPagination(
+        "pharm-history-tbody",
+        "pharm-history-pagination",
+        list.length,
+        pharmHistoryCurrentPage,
+        PHARMACIST_PAGE_SIZE,
+        "goToPharmacistHistoryPage",
+        "đơn thuốc"
+    );
+}
+
+/**
+ * Tổng hợp thống kê chi tiết toàn bộ thuốc đã cấp phát (Chỉ lấy đơn DaCapThuoc)
+ */
+function calculateDispensedMedicinesReportData() {
+    const dispensedOrders = getFilteredHistoryPrescriptions(true);
+    const medCatalogById = {};
+    (cachedPharmacistData?.medicines || []).forEach(m => {
+        medCatalogById[String(m.ma_thuoc)] = m;
+    });
+
+    const summaryMap = new Map();
+    let totalUnits = 0;
+    let totalAmount = 0;
+
+    const orderRows = dispensedOrders.map(p => {
+        const items = p.items || [];
+        let orderTotal = 0;
+        let orderUnits = 0;
+
+        items.forEach(it => {
+            const key = String(it.ma_thuoc || it.ten_thuoc || "");
+            const qty = Number(it.so_luong || 0);
+            const price = getMedicineUnitPrice(it);
+            const lineTotal = qty * price;
+            const cat = medCatalogById[key];
+
+            orderTotal += lineTotal;
+            orderUnits += qty;
+            totalUnits += qty;
+            totalAmount += lineTotal;
+
+            if (!summaryMap.has(key)) {
+                summaryMap.set(key, {
+                    ma_thuoc: it.ma_thuoc || "-",
+                    ten_thuoc: it.ten_thuoc || cat?.ten_thuoc || "-",
+                    hoat_chat: it.hoat_chat || cat?.hoat_chat || "-",
+                    don_vi_tinh: it.don_vi_tinh || cat?.don_vi_tinh || "Viên",
+                    don_gia: price,
+                    tong_so_luong: 0,
+                    so_luot_cap: 0,
+                    thanh_tien: 0,
+                    ton_kho: cat ? Number(cat.so_luong_ton_kho || 0) : (it.so_luong_ton_kho ?? "-")
+                });
+            }
+            const agg = summaryMap.get(key);
+            agg.tong_so_luong += qty;
+            agg.so_luot_cap += 1;
+            agg.thanh_tien += lineTotal;
+        });
+
+        return {
+            ...p,
+            items_summary: items.map(i => `${i.ten_thuoc} (${i.so_luong} ${i.don_vi_tinh || "Viên"})`).join("; "),
+            order_units: orderUnits,
+            order_total: orderTotal
+        };
+    });
+
+    const medicineSummary = Array.from(summaryMap.values()).sort((a, b) => b.tong_so_luong - a.tong_so_luong);
+
+    return {
+        dispensedOrders: orderRows,
+        medicineSummary,
+        totalOrders: orderRows.length,
+        totalDistinctMeds: medicineSummary.length,
+        totalUnits,
+        totalAmount
+    };
+}
+
+function buildDispensedReportHtmlContent(report, reporterName, nowStr, filterNote) {
+    const summaryRowsHtml = report.medicineSummary.map((m, idx) => `
+        <tr>
+            <td style="text-align:center; padding:6px; border:1px solid #cbd5e1;">${idx + 1}</td>
+            <td style="font-weight:bold; color:#0f766e; padding:6px; border:1px solid #cbd5e1;">#${escapePharmHtml(m.ma_thuoc)}</td>
+            <td style="font-weight:bold; padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(m.ten_thuoc)}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1; color:#475569;">${escapePharmHtml(m.hoat_chat)}</td>
+            <td style="text-align:center; padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(m.don_vi_tinh)}</td>
+            <td style="text-align:center; padding:6px; border:1px solid #cbd5e1;">${m.so_luot_cap} đơn</td>
+            <td style="text-align:right; font-weight:bold; color:#0f766e; padding:6px; border:1px solid #cbd5e1;">${m.tong_so_luong.toLocaleString("vi-VN")}</td>
+            <td style="text-align:right; padding:6px; border:1px solid #cbd5e1;">${m.don_gia.toLocaleString("vi-VN")}</td>
+            <td style="text-align:right; font-weight:bold; color:#047857; padding:6px; border:1px solid #cbd5e1;">${m.thanh_tien.toLocaleString("vi-VN")}</td>
+            <td style="text-align:right; padding:6px; border:1px solid #cbd5e1; font-weight:bold; color:${Number(m.ton_kho) < 50 ? '#dc2626' : '#334155'};">${m.ton_kho}</td>
+        </tr>
+    `).join("");
+
+    const orderRowsHtml = report.dispensedOrders.map((p, idx) => `
+        <tr>
+            <td style="text-align:center; padding:6px; border:1px solid #cbd5e1;">${idx + 1}</td>
+            <td style="font-weight:bold; color:#0f766e; padding:6px; border:1px solid #cbd5e1;">#${escapePharmHtml(p.ma_don_thuoc)}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1;">#${escapePharmHtml(p.ma_ho_so_kham || "-")}</td>
+            <td style="font-weight:bold; padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(p.ten_benh_nhan || "-")} (#${escapePharmHtml(p.ma_benh_nhan || "-")})</td>
+            <td style="mso-number-format:'\\@'; font-family:monospace; padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(p.vneid || "-")}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(p.so_the_bhyt || "Không có")}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(p.ten_bac_si || "-")}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(p.items_summary || "-")}</td>
+            <td style="text-align:right; font-weight:bold; color:#047857; padding:6px; border:1px solid #cbd5e1;">${p.order_total.toLocaleString("vi-VN")}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1;">${escapePharmHtml(p.thoi_gian_cap_thuoc || "-")}</td>
+        </tr>
+    `).join("");
+
+    return `
+        <div style="font-family: Arial, sans-serif; color: #0f172a;">
+            <table style="width:100%; border-collapse:collapse; margin-bottom:10px;">
+                <tr>
+                    <td colspan="5" style="font-weight:bold; font-size:13px; color:#0f766e;">
+                        SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG<br/>
+                        TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU<br/>
+                        <span style="font-weight:normal; font-size:11px; color:#475569;">Khoa Dược - Quầy Cấp Phát Thuốc BHYT (P105) • ĐT: (0236) 3822 292</span>
+                    </td>
+                    <td colspan="5" style="text-align:right; font-size:11px; color:#334155;">
+                        <b>Mẫu số: BC-DUOC01/TTYT-HC</b><br/>
+                        Thời gian xuất báo cáo: <b>${escapePharmHtml(nowStr)}</b><br/>
+                        Người lập báo cáo: <b>${escapePharmHtml(reporterName)}</b>
+                    </td>
+                </tr>
+            </table>
+
+            <div style="text-align:center; margin: 10px 0 16px;">
+                <h2 style="margin:0; font-size:18px; font-weight:800; color:#0f172a; text-transform:uppercase;">
+                    BÁO CÁO THỐNG KÊ THUỐC ĐÃ CẤP PHÁT NGOẠI TRÚ BHYT
+                </h2>
+                <p style="margin:4px 0 0; font-size:12px; color:#0f766e; font-weight:bold;">
+                    Phạm vi: ${escapePharmHtml(filterNote)} • Tổng đơn đã cấp: ${report.totalOrders} đơn • Tổng số lượng xuất: ${report.totalUnits.toLocaleString("vi-VN")} đơn vị • Tổng giá trị: ${report.totalAmount.toLocaleString("vi-VN")}đ
+                </p>
+            </div>
+
+            <h3 style="font-size:13px; font-weight:bold; color:#0f766e; text-transform:uppercase; margin: 12px 0 6px;">
+                I. BẢNG TỔNG HỢP SỐ LƯỢNG TỪNG LOẠI THUỐC ĐÃ CẤP PHÁT (${report.totalDistinctMeds} LOẠI THUỐC)
+            </h3>
+            <table style="width:100%; border-collapse:collapse; font-size:11.5px; margin-bottom:16px;">
+                <thead>
+                    <tr style="background:#0d9488; color:#ffffff; font-weight:bold;">
+                        <th style="padding:7px; border:1px solid #0f766e;">STT</th>
+                        <th style="padding:7px; border:1px solid #0f766e;">Mã Thuốc</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:left;">Tên Thuốc & Hàm Lượng</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:left;">Hoạt Chất</th>
+                        <th style="padding:7px; border:1px solid #0f766e;">ĐVT</th>
+                        <th style="padding:7px; border:1px solid #0f766e;">Số Đơn</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:right;">SL Đã Cấp</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:right;">Đơn Giá (đ)</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:right;">Thành Tiền (đ)</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:right;">Tồn Kho</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${summaryRowsHtml}
+                    <tr style="background:#ccfbf1; font-weight:bold; font-size:12px;">
+                        <td colspan="6" style="padding:8px; border:1px solid #0d9488; text-align:right; color:#115e59;">TỔNG CỘNG THUỐC ĐÃ CẤP PHÁT:</td>
+                        <td style="padding:8px; border:1px solid #0d9488; text-align:right; color:#0f766e;">${report.totalUnits.toLocaleString("vi-VN")}</td>
+                        <td style="padding:8px; border:1px solid #0d9488;"></td>
+                        <td style="padding:8px; border:1px solid #0d9488; text-align:right; color:#047857;">${report.totalAmount.toLocaleString("vi-VN")}đ</td>
+                        <td style="padding:8px; border:1px solid #0d9488;"></td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3 style="font-size:13px; font-weight:bold; color:#047857; text-transform:uppercase; margin: 14px 0 6px;">
+                II. DANH SÁCH CHI TIẾT CÁC ĐƠN THUỐC ĐÃ CẤP PHÁT (${report.totalOrders} ĐƠN)
+            </h3>
+            <table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:18px;">
+                <thead>
+                    <tr style="background:#059669; color:#ffffff; font-weight:bold;">
+                        <th style="padding:6px; border:1px solid #047857;">STT</th>
+                        <th style="padding:6px; border:1px solid #047857;">Mã Đơn</th>
+                        <th style="padding:6px; border:1px solid #047857;">Hồ Sơ</th>
+                        <th style="padding:6px; border:1px solid #047857; text-align:left;">Bệnh Nhân</th>
+                        <th style="padding:6px; border:1px solid #047857;">VNeID</th>
+                        <th style="padding:6px; border:1px solid #047857;">Thẻ BHYT</th>
+                        <th style="padding:6px; border:1px solid #047857; text-align:left;">Bác Sĩ Kê</th>
+                        <th style="padding:6px; border:1px solid #047857; text-align:left;">Chi Tiết Thuốc Đã Cấp</th>
+                        <th style="padding:6px; border:1px solid #047857; text-align:right;">Tiền Thuốc (đ)</th>
+                        <th style="padding:6px; border:1px solid #047857;">Thời Gian Cấp</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${orderRowsHtml}
+                    <tr style="background:#d1fae5; font-weight:bold; font-size:12px;">
+                        <td colspan="8" style="padding:8px; border:1px solid #059669; text-align:right; color:#065f46;">TỔNG GIÁ TRỊ (${report.totalOrders} ĐƠN ĐÃ CẤP):</td>
+                        <td style="padding:8px; border:1px solid #059669; text-align:right; color:#047857;">${report.totalAmount.toLocaleString("vi-VN")}đ</td>
+                        <td style="padding:8px; border:1px solid #059669;">Đã cấp phát</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <table style="width:100%; border-collapse:collapse; margin-top:16px; font-size:12px;">
+                <tr>
+                    <td colspan="5" style="text-align:center; padding:10px;">
+                        <b>DƯỢC SĨ LẬP BÁO CÁO (QUẦY P105)</b><br/>
+                        <span style="font-size:11px; color:#64748b; font-style:italic;">(Ký và ghi rõ họ tên)</span><br/><br/><br/>
+                        <b style="color:#0f766e;">${escapePharmHtml(reporterName)}</b>
+                    </td>
+                    <td colspan="5" style="text-align:center; padding:10px;">
+                        <b>TRƯỞNG KHOA DƯỢC / BAN GIÁM ĐỐC</b><br/>
+                        <span style="font-size:11px; color:#64748b; font-style:italic;">(Ký tên và đóng dấu xác nhận)</span><br/><br/><br/>
+                        <b>TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</b>
+                    </td>
+                </tr>
+            </table>
+        </div>
+    `;
+}
+
+function ensureDispensedReportModalDOM() {
+    if (document.getElementById("dispensed-medicines-report-modal")) return;
+
+    const modal = document.createElement("div");
+    modal.id = "dispensed-medicines-report-modal";
+    modal.className = "fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm hidden items-center justify-center p-4 overflow-y-auto";
+    modal.addEventListener("click", (e) => {
+        if (e.target === modal) closeDispensedMedicinesReportModal();
+    });
+
+    modal.innerHTML = `
+        <div class="bg-white rounded-3xl max-w-6xl w-full overflow-hidden shadow-2xl border-2 border-teal-600 my-auto animate-[fadeIn_0.18s_ease-out]">
+            <div class="bg-gradient-to-r from-teal-800 via-teal-700 to-emerald-700 text-white px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-3">
+                    <span class="material-symbols-outlined text-3xl">inventory_2</span>
+                    <div>
+                        <h3 class="font-heading font-extrabold text-base sm:text-lg uppercase tracking-wide">
+                            Xuất Báo Cáo Thuốc Đã Cấp Phát (Quầy Dược P105)
+                        </h3>
+                        <p class="text-[11px] text-teal-100">
+                            Tổng hợp số lượng từng loại thuốc đã xuất kho & danh sách chi tiết các đơn đã cấp phát cho bệnh nhân
+                        </p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeDispensedMedicinesReportModal()"
+                        class="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition">
+                    <span class="material-symbols-outlined text-lg">close</span>
+                </button>
+            </div>
+
+            <div id="dispensed-report-preview-body" class="p-6 space-y-5 text-xs text-slate-800 bg-white max-h-[72vh] overflow-y-auto"></div>
+
+            <div class="px-6 py-4 bg-slate-100 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <button type="button" onclick="closeDispensedMedicinesReportModal()"
+                        class="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold text-xs transition">
+                    Đóng lại
+                </button>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="downloadDispensedMedicinesExcel()"
+                            class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs inline-flex items-center gap-1.5 shadow-sm transition">
+                        <span class="material-symbols-outlined text-base">table_view</span>
+                        <span>Tải Excel (.xls)</span>
+                    </button>
+                    <button type="button" onclick="downloadDispensedMedicinesWord()"
+                            class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition">
+                        <span class="material-symbols-outlined text-base">description</span>
+                        <span>Tải Word (.doc)</span>
+                    </button>
+                    <button type="button" onclick="downloadDispensedMedicinesCsv()"
+                            class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition">
+                        <span class="material-symbols-outlined text-base">download</span>
+                        <span>Tải CSV (.csv)</span>
+                    </button>
+                    <button type="button" onclick="printDispensedMedicinesReport()"
+                            class="px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition">
+                        <span class="material-symbols-outlined text-base">print</span>
+                        <span>In / Xuất PDF</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+}
+
+function closeDispensedMedicinesReportModal() {
+    const modal = document.getElementById("dispensed-medicines-report-modal");
+    if (modal) {
+        modal.classList.add("hidden");
+        modal.classList.remove("flex");
+    }
+}
+
+function openDispensedMedicinesReportModal() {
+    if (!cachedPharmacistData) return;
+    ensureDispensedReportModalDOM();
+
+    const report = calculateDispensedMedicinesReportData();
+    if (report.totalOrders === 0) {
+        showPharmacistNoticeModal(
+            "Chưa Có Đơn Thuốc Đã Cấp Phát",
+            "Không tìm thấy đơn thuốc nào ở trạng thái <b>Đã cấp thuốc</b> khớp với bộ lọc hiện tại!",
+            true
+        );
+        return;
+    }
+
+    const user = getCurrentUser();
+    const reporterName = (user && user.ho_ten) ? user.ho_ten : "DS. Trần Quốc Bảo";
+    const nowStr = new Date().toLocaleString("vi-VN");
+    const dateFilter = document.getElementById("pharm-history-date-filter")?.value || "";
+    const kwFilter = (document.getElementById("pharm-history-search")?.value || "").trim();
+    const filterNote = [
+        dateFilter ? `Ngày ${dateFilter}` : "Toàn bộ thời gian",
+        kwFilter ? `Từ khóa "${kwFilter}"` : null
+    ].filter(Boolean).join(" • ");
+
+    const body = document.getElementById("dispensed-report-preview-body");
+    if (body) {
+        body.innerHTML = buildDispensedReportHtmlContent(report, reporterName, nowStr, filterNote);
+    }
+
+    const modal = document.getElementById("dispensed-medicines-report-modal");
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+}
+
+function downloadDispensedMedicinesExcel() {
+    const area = document.getElementById("dispensed-report-preview-body");
+    if (!area || !area.innerHTML.trim()) return;
+
+    const dateStamp = new Date().toISOString().substring(0, 10);
+    const excelDoc = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:x="urn:schemas-microsoft-com:office:excel"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+            <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+            <!--[if gte mso 9]>
+            <xml>
+                <x:ExcelWorkbook>
+                    <x:ExcelWorksheets>
+                        <x:ExcelWorksheet>
+                            <x:Name>Thuoc_Da_Cap_Phat</x:Name>
+                            <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
+                        </x:ExcelWorksheet>
+                    </x:ExcelWorksheets>
+                </x:ExcelWorkbook>
+            </xml>
+            <![endif]-->
+        </head>
+        <body>${area.innerHTML}</body>
+        </html>
+    `;
+
+    const blob = new Blob(["\uFEFF" + excelDoc], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Bao_Cao_Thuoc_Da_Cap_Phat_TTYT_Hai_Chau_${dateStamp}.xls`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadDispensedMedicinesWord() {
+    const area = document.getElementById("dispensed-report-preview-body");
+    if (!area || !area.innerHTML.trim()) return;
+
+    const dateStamp = new Date().toISOString().substring(0, 10);
+    const wordDoc = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:w="urn:schemas-microsoft-com:office:word"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+            <meta charset="utf-8"/>
+            <title>Bao_Cao_Thuoc_Da_Cap_Phat_${dateStamp}</title>
+            <style>
+                @page { size: A4 landscape; margin: 14mm; }
+                body { margin: 0; padding: 0; }
+            </style>
+        </head>
+        <body>${area.innerHTML}</body>
+        </html>
+    `;
+
+    const blob = new Blob(["\uFEFF" + wordDoc], { type: "application/msword;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Bao_Cao_Thuoc_Da_Cap_Phat_TTYT_Hai_Chau_${dateStamp}.doc`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadDispensedMedicinesCsv() {
+    const report = calculateDispensedMedicinesReportData();
+    if (report.totalOrders === 0) return;
+
+    const user = getCurrentUser();
+    const reporterName = (user && user.ho_ten) ? user.ho_ten : "DS. Trần Quốc Bảo";
+    const nowStr = new Date().toLocaleString("vi-VN");
+    const dateStamp = new Date().toISOString().substring(0, 10);
+    const esc = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+
+    const rows = [
+        ["SỞ Y TẾ TP. ĐÀ NẴNG - TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU"],
+        ["BÁO CÁO THỐNG KÊ THUỐC ĐÃ CẤP PHÁT NGOẠI TRÚ BHYT (QUẦY DƯỢC P105)"],
+        ["Thời gian xuất:", nowStr, "Dược sĩ lập biểu:", reporterName, "Tổng đơn đã cấp:", report.totalOrders],
+        [],
+        ["I. TỔNG HỢP SỐ LƯỢNG TỪNG LOẠI THUỐC ĐÃ CẤP PHÁT"],
+        ["STT", "Mã Thuốc", "Tên Thuốc", "Hoạt Chất", "ĐVT", "Số Đơn Cấp", "Tổng SL Đã Cấp", "Đơn Giá (VNĐ)", "Thành Tiền (VNĐ)", "Tồn Kho Hiện Tại"]
+    ];
+
+    report.medicineSummary.forEach((m, idx) => {
+        rows.push([
+            idx + 1, m.ma_thuoc, m.ten_thuoc, m.hoat_chat, m.don_vi_tinh,
+            m.so_luot_cap, m.tong_so_luong, m.don_gia, m.thanh_tien, m.ton_kho
+        ]);
+    });
+    rows.push(["", "", "", "", "", "TỔNG CỘNG:", report.totalUnits, "", report.totalAmount, ""]);
+    rows.push([]);
+    rows.push(["II. CHI TIẾT CÁC ĐƠN THUỐC ĐÃ CẤP PHÁT"]);
+    rows.push(["STT", "Mã Đơn Thuốc", "Mã Hồ Sơ", "Mã Bệnh Nhân", "Họ Tên Bệnh Nhân", "VNeID", "Thẻ BHYT", "Chẩn Đoán", "Bác Sĩ Kê", "Chi Tiết Thuốc Đã Cấp", "Tổng Tiền Thuốc (VNĐ)", "Thời Gian Cấp"]);
+
+    report.dispensedOrders.forEach((p, idx) => {
+        rows.push([
+            idx + 1, p.ma_don_thuoc, p.ma_ho_so_kham || "", p.ma_benh_nhan || "",
+            p.ten_benh_nhan || "", `="${p.vneid || ""}"`, p.so_the_bhyt || "Không có",
+            p.ket_luan_chan_doan || "", p.ten_bac_si || "", p.items_summary || "",
+            p.order_total, p.thoi_gian_cap_thuoc || ""
+        ]);
+    });
+
+    const csvContent = "\uFEFF" + rows.map(r => r.map(esc).join(",")).join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Bao_Cao_Thuoc_Da_Cap_Phat_TTYT_Hai_Chau_${dateStamp}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function printDispensedMedicinesReport() {
+    const area = document.getElementById("dispensed-report-preview-body");
+    if (!area) return;
+
+    const printWin = window.open("", "_blank", "width=1050,height=780");
+    if (!printWin) {
+        window.print();
+        return;
+    }
+
+    printWin.document.write(`
+        <!DOCTYPE html>
+        <html lang="vi">
+        <head>
+            <meta charset="utf-8"/>
+            <title>Báo Cáo Thuốc Đã Cấp Phát - TTYT Phường Hải Châu</title>
+            <style>
+                @page { size: A4 landscape; margin: 12mm; }
+                body { font-family: Arial, sans-serif; background: #fff; color: #0f172a; margin: 0; }
+            </style>
+        </head>
+        <body>
+            ${area.innerHTML}
+            <script>
+                window.onload = function() {
+                    setTimeout(function() { window.print(); }, 300);
+                };
+            </script>
+        </body>
+        </html>
+    `);
+    printWin.document.close();
 }
 
 function exportPrescriptionsCsv() {
     if (!cachedPharmacistData || !cachedPharmacistData.prescriptions) return;
+
+    const list = getFilteredHistoryPrescriptions(false);
+    const esc = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+
     const rows = [
-        ["Mã Đơn Thuốc", "Mã Hồ Sơ Khám", "Mã Bệnh Nhân", "Bệnh Nhân", "VNeID", "Thẻ BHYT", "Chẩn Đoán", "Bác Sĩ Kê", "Trạng Thái Thanh Toán", "Trạng Thái Cấp Thuốc", "Thời Gian Cấp"]
+        ["Mã Đơn Thuốc", "Mã Hồ Sơ Khám", "Mã Bệnh Nhân", "Bệnh Nhân", "VNeID", "Thẻ BHYT", "Chẩn Đoán", "Bác Sĩ Kê", "Chi Tiết Thuốc Đã Cấp", "Tổng Tiền Thuốc (VNĐ)", "Trạng Thái Thanh Toán", "Trạng Thái Cấp Thuốc", "Thời Gian Cấp"]
     ];
-    cachedPharmacistData.prescriptions.forEach(p => {
+    list.forEach(p => {
+        const items = p.items || [];
+        const itemsSummary = items.map(i => `${i.ten_thuoc} (${i.so_luong} ${i.don_vi_tinh || "Viên"})`).join("; ");
+        const totalMoney = items.reduce((s, it) => s + Number(it.so_luong || 0) * getMedicineUnitPrice(it), 0);
+
         rows.push([
             p.ma_don_thuoc,
             p.ma_ho_so_kham || "",
             p.ma_benh_nhan || "",
             p.ten_benh_nhan || "",
-            p.vneid || "",
+            `="${p.vneid || ""}"`,
             p.so_the_bhyt || "",
-            `"${(p.ket_luan_chan_doan || "").replace(/"/g, '""')}"`,
+            p.ket_luan_chan_doan || "",
             p.ten_bac_si || "",
+            itemsSummary,
+            totalMoney,
             p.trang_thai_thanh_toan,
             p.trang_thai_cap_thuoc,
             p.thoi_gian_cap_thuoc || ""
         ]);
     });
-    const csvContent = "\uFEFF" + rows.map(e => e.join(",")).join("\n");
+
+    const csvContent = "\uFEFF" + rows.map(r => r.map(esc).join(",")).join("\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);

@@ -1,9 +1,14 @@
 const DOCTOR_API_BASE = "http://127.0.0.1:8000/api/doctor";
 const AI_DOCTOR_CONSULT_URL = "http://127.0.0.1:8001/api/ai/doctor-consult";
 
+const DOCTOR_PAGE_SIZE = 10;
+
 let cachedDoctorData = null;
 let currentSelectedRecord = null;
+let currentReadOnlyRecordId = null;
 let doctorQueueFilter = "WAITING"; // 'WAITING', 'PROCESSING', 'DONE', 'ALL'
+let doctorQueueCurrentPage = 1;
+let doctorRecordsCurrentPage = 1;
 let doctorModalCloseCallback = null;
 
 function getCurrentUser() {
@@ -22,6 +27,22 @@ function normalizeDoctorPureName(rawName) {
         .replace(/^(BS\.CKI|BS\.CKII|ThS\.BS|TS\.BS|BS\.|ĐD\.|KTV\.|DS\.|KT\.)\s*/i, "")
         .trim()
         .toLowerCase();
+}
+
+function normalizeSearchText(str) {
+    return String(str || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .toLowerCase()
+        .trim();
+}
+
+function escapeDoctorHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = String(str ?? "");
+    return div.innerHTML;
 }
 
 function getInitials(name) {
@@ -58,7 +79,81 @@ function extractRecordDateYmd(rec) {
 }
 
 /**
- * Xác định chuyên khoa của Bác sĩ đang đăng nhập để lọc đúng danh mục CLS
+ * Vẽ thanh phân trang dùng chung (10 dòng / trang) ngay dưới bảng
+ */
+function renderDoctorPagination(tbodyId, paginationId, totalItems, currentPage, pageSize, pageFnName) {
+    const tbody = document.getElementById(tbodyId);
+    if (!tbody) return;
+    const tableWrap = tbody.closest(".overflow-x-auto") || tbody.closest("table");
+    if (!tableWrap) return;
+
+    let pagerEl = document.getElementById(paginationId);
+    if (!pagerEl) {
+        pagerEl = document.createElement("div");
+        pagerEl.id = paginationId;
+        tableWrap.insertAdjacentElement("afterend", pagerEl);
+    }
+
+    if (totalItems === 0) {
+        pagerEl.className = "hidden";
+        pagerEl.innerHTML = "";
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+    const startItem = (safePage - 1) * pageSize + 1;
+    const endItem = Math.min(safePage * pageSize, totalItems);
+
+    const pages = [];
+    for (let p = 1; p <= totalPages; p++) {
+        if (p === 1 || p === totalPages || (p >= safePage - 1 && p <= safePage + 1)) {
+            pages.push(p);
+        } else if (pages[pages.length - 1] !== "...") {
+            pages.push("...");
+        }
+    }
+
+    const pageBtnsHtml = pages.map(p => {
+        if (p === "...") {
+            return `<span class="px-2 py-1 text-slate-400 font-bold">...</span>`;
+        }
+        const isActive = p === safePage;
+        return `
+            <button type="button" onclick="${pageFnName}(${p})"
+                    class="min-w-[32px] h-8 px-2.5 rounded-lg text-xs font-bold transition ${
+                        isActive
+                            ? "bg-teal-600 text-white shadow-2xs"
+                            : "bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200"
+                    }">
+                ${p}
+            </button>
+        `;
+    }).join("");
+
+    pagerEl.className = "pt-3 mt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs";
+    pagerEl.innerHTML = `
+        <div class="text-slate-500 font-semibold">
+            Hiển thị <b class="text-slate-800">${startItem}–${endItem}</b> / <b class="text-slate-800">${totalItems}</b> dòng (Trang ${safePage}/${totalPages})
+        </div>
+        ${totalPages > 1 ? `
+            <div class="flex items-center gap-1.5">
+                <button type="button" onclick="${pageFnName}(${safePage - 1})" ${safePage <= 1 ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang trước
+                </button>
+                ${pageBtnsHtml}
+                <button type="button" onclick="${pageFnName}(${safePage + 1})" ${safePage >= totalPages ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang sau
+                </button>
+            </div>
+        ` : ""}
+    `;
+}
+
+/**
+ * Xác định chuyên khoa của Bác sĩ đang đăng nhập để lọc đúng danh mục CLS & Thuốc
  */
 function resolveCurrentDoctorDept(rec = null) {
     const user = getCurrentUser();
@@ -77,6 +172,26 @@ function resolveCurrentDoctorDept(rec = null) {
 }
 
 /**
+ * Lấy danh mục thuốc đã lọc đúng theo chuyên khoa của Bác sĩ (từ bảng KHOA_THUOC)
+ */
+function getFilteredMedicineCatalog(rec = null) {
+    const allMeds = (cachedDoctorData && cachedDoctorData.medicine_catalog) || [];
+    const { maKhoa } = resolveCurrentDoctorDept(rec);
+    const useMapping = Boolean(cachedDoctorData && cachedDoctorData.has_khoa_thuoc_mapping && maKhoa);
+
+    if (!useMapping) return allMeds;
+    return allMeds.filter(m =>
+        Array.isArray(m.ma_khoa_ap_dung) &&
+        m.ma_khoa_ap_dung.map(String).includes(maKhoa)
+    );
+}
+
+function formatMedicineDisplayLabel(m) {
+    if (!m) return "";
+    return `${m.ten_thuoc} (${m.don_vi_tinh} • ${Number(m.don_gia_thuoc || 0).toLocaleString("vi-VN")}đ • Tồn: ${m.so_luong_ton_kho ?? 0})`;
+}
+
+/**
  * Đếm số lượng dịch vụ CLS chưa có kết quả của 1 hồ sơ khám
  */
 function getPendingClsOrders(rec) {
@@ -86,37 +201,30 @@ function getPendingClsOrders(rec) {
     );
 }
 
-/**
- * Tự động gỡ bỏ ô Mã bệnh ICD-10 khỏi giao diện Bác sĩ và căn chỉnh lại bố cục
- */
 function removeIcd10FieldFromDOM() {
     const icdInput = document.getElementById("exam-icd10");
     if (icdInput) {
         const icdCol = icdInput.parentElement;
         const rowGrid = icdCol ? icdCol.parentElement : null;
-        if (icdCol) {
-            icdCol.remove();
-        }
+        if (icdCol) icdCol.remove();
         const symptomInput = document.getElementById("exam-clinical-symptoms");
         if (symptomInput && symptomInput.parentElement && rowGrid) {
             symptomInput.parentElement.className = "sm:col-span-12";
         }
     }
-
-    document.querySelectorAll("h3, p").forEach(el => {
-        if (el.textContent && el.textContent.includes("(ICD-10)")) {
-            el.textContent = el.textContent.replace(/\s*\(ICD-10\)/g, "");
-        }
-        if (el.textContent && el.textContent.includes("và chẩn đoán ICD-10")) {
-            el.textContent = el.textContent.replace("và chẩn đoán ICD-10", "và kết luận chẩn đoán");
-        }
-    });
 }
 
 document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("doc-calling-banner")?.remove();
     document.querySelectorAll('button[onclick*="reCallCurrentDoctorPatient"]').forEach(btn => btn.remove());
     removeIcd10FieldFromDOM();
+
+    // Đóng mọi dropdown tìm kiếm thuốc khi bấm ra ngoài
+    document.addEventListener("click", (e) => {
+        if (!e.target.closest(".pres-med-picker")) {
+            document.querySelectorAll(".pres-med-dropdown").forEach(dd => dd.classList.add("hidden"));
+        }
+    });
 
     const user = getCurrentUser();
     if (user) {
@@ -142,15 +250,17 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
-    const nextWeek = new Date();
-    nextWeek.setDate(nextWeek.getDate() + 7);
     const followUpInput = document.getElementById("exam-followup-date");
     if (followUpInput) {
-        followUpInput.value = nextWeek.toISOString().substring(0, 10);
+        const today = new Date();
+        const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+        followUpInput.value = "";
+        followUpInput.setAttribute("min", todayYmd);
     }
 
     ensureDoctorTableQueueLayout();
     ensureDoctorConfirmModalDOM();
+    ensureReadOnlyRecordModalDOM();
     loadDoctorDashboard();
 });
 
@@ -270,7 +380,11 @@ function openDoctorMenu(menuKey) {
         if (examSection) examSection.classList.remove("hidden");
         if (queueSubview) queueSubview.classList.add("hidden");
         if (formSubview) formSubview.classList.remove("hidden");
-        if (titleEl) titleEl.textContent = "TRANG KHÁM BỆNH & KÊ ĐƠN THUỐC ĐIỆN TỬ";
+        if (titleEl) {
+            titleEl.textContent = (currentSelectedRecord && currentSelectedRecord.trang_thai_hang_doi === "HoanTat")
+                ? "CHI TIẾT HỒ SƠ KHÁM BỆNH (CHỈ XEM)"
+                : "TRANG KHÁM BỆNH & KÊ ĐƠN THUỐC ĐIỆN TỬ";
+        }
 
         if (!currentSelectedRecord && cachedDoctorData) {
             const records = cachedDoctorData.queue_records || [];
@@ -282,7 +396,13 @@ function openDoctorMenu(menuKey) {
     } else if (menuKey === "ai") {
         activeTopNav = "ai";
         if (aiSection) aiSection.classList.remove("hidden");
-        if (titleEl) titleEl.textContent = "TRỢ LÝ AI HỘI CHẨN CẬN LÂM SÀNG & PHÁC ĐỒ";
+        if (titleEl) titleEl.textContent = "TRỢ LÝ AI HỘI CHẨN & PHÁC ĐỒ";
+        renderAiConsultExistingClsImages(currentSelectedRecord ? (currentSelectedRecord.cls_orders || []) : []);
+        if (currentSelectedRecord) {
+            loadDoctorAiConsultHistory(currentSelectedRecord.ma_ho_so_kham);
+        } else {
+            resetAiConsultResultBox();
+        }
     } else if (menuKey === "records") {
         activeTopNav = "records";
         if (recordsSection) recordsSection.classList.remove("hidden");
@@ -300,10 +420,10 @@ function openDoctorMenu(menuKey) {
         const badge = item.badgeId ? document.getElementById(item.badgeId) : null;
         if (!btn) return;
         if (item.key === activeTopNav) {
-            btn.className = "px-3.5 py-2 rounded-xl font-bold text-xs sm:text-sm text-white bg-teal-600 shadow-xs flex items-center gap-1.5 whitespace-nowrap transition";
+            btn.className = "px-3 py-2 rounded-xl font-bold text-xs text-white bg-teal-600 shadow-xs flex items-center gap-1.5 whitespace-nowrap transition";
             if (badge) badge.className = "px-1.5 py-0.2 rounded-full bg-white/25 text-white text-[10px] font-extrabold";
         } else {
-            btn.className = "px-3.5 py-2 rounded-xl font-bold text-xs sm:text-sm text-slate-700 hover:bg-teal-50 hover:text-teal-700 flex items-center gap-1.5 whitespace-nowrap transition";
+            btn.className = "px-3 py-2 rounded-xl font-bold text-xs text-slate-700 hover:bg-teal-50 hover:text-teal-700 flex items-center gap-1.5 whitespace-nowrap transition";
             if (badge) badge.className = `px-1.5 py-0.2 rounded-full ${item.badgeIdle} text-[10px] font-extrabold`;
         }
     });
@@ -406,7 +526,6 @@ async function loadDoctorDashboard() {
         ensureDoctorTableQueueLayout();
         removeIcd10FieldFromDOM();
 
-        // Cập nhật thông tin chuyên khoa thực tế từ MySQL lên góc phải nếu có
         if (user && data.doctor_ten_khoa) {
             const maNv = user.ma_nhan_vien || user.ma_nguoi_dung || "NV26112003";
             const subEl = document.getElementById("doc-header-sub");
@@ -448,9 +567,10 @@ async function loadDoctorDashboard() {
         setTxt("qcount-all", myRecords.length);
 
         renderClsCatalogCheckboxes(data.cls_catalog || [], currentSelectedRecord);
-        populateAiStockMedicinesText(data.medicine_catalog || []);
-        renderDoctorQueueList();
-        renderDoctorAllRecordsTable();
+        updatePrescriptionSectionHeader(currentSelectedRecord);
+        populateAiStockMedicinesText(getFilteredMedicineCatalog(currentSelectedRecord));
+        renderDoctorQueueList(false);
+        renderDoctorAllRecordsTable(false);
 
         if (currentSelectedRecord) {
             const updatedRec = myRecords.find(r => String(r.ma_ho_so_kham) === String(currentSelectedRecord.ma_ho_so_kham));
@@ -458,6 +578,8 @@ async function loadDoctorDashboard() {
                 populateDoctorExamForm(updatedRec);
             } else {
                 currentSelectedRecord = null;
+                renderAiConsultExistingClsImages([]);
+                resetAiConsultResultBox();
             }
         }
     } catch (error) {
@@ -471,7 +593,7 @@ function setDoctorQueueFilter(mode) {
     if (statusSelect && statusSelect.value !== mode) {
         statusSelect.value = mode;
     }
-    renderDoctorQueueList();
+    renderDoctorQueueList(true);
 }
 
 function clearDoctorQueueFilters() {
@@ -484,12 +606,19 @@ function clearDoctorQueueFilters() {
     setDoctorQueueFilter("WAITING");
 }
 
-function renderDoctorQueueList() {
+function goToDoctorQueuePage(page) {
+    doctorQueueCurrentPage = Math.max(1, page);
+    renderDoctorQueueList(false);
+}
+
+function renderDoctorQueueList(resetPage = true) {
     if (!cachedDoctorData) return;
     ensureDoctorTableQueueLayout();
 
     const tbody = document.getElementById("doc-queue-tbody");
     if (!tbody) return;
+
+    if (resetPage) doctorQueueCurrentPage = 1;
 
     const keyword = (document.getElementById("doc-queue-search")?.value || "").toLowerCase().trim();
     const dateFilter = document.getElementById("doc-queue-date")?.value || "";
@@ -538,8 +667,14 @@ function renderDoctorQueueList() {
                 </td>
             </tr>
         `;
+        renderDoctorPagination("doc-queue-tbody", "doc-queue-pagination", 0, 1, DOCTOR_PAGE_SIZE, "goToDoctorQueuePage");
         return;
     }
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / DOCTOR_PAGE_SIZE));
+    if (doctorQueueCurrentPage > totalPages) doctorQueueCurrentPage = totalPages;
+    const startIdx = (doctorQueueCurrentPage - 1) * DOCTOR_PAGE_SIZE;
+    const pageRows = filtered.slice(startIdx, startIdx + DOCTOR_PAGE_SIZE);
 
     const statusBadgeMap = {
         ChoBSDocCLS: { text: "Đã đủ KQ CLS • Chờ đọc", cls: "bg-purple-100 text-purple-800" },
@@ -551,7 +686,7 @@ function renderDoctorQueueList() {
         HoanTat: { text: "Đã hoàn tất khám", cls: "bg-emerald-100 text-emerald-800" }
     };
 
-    tbody.innerHTML = filtered.map(r => {
+    tbody.innerHTML = pageRows.map(r => {
         const pendingCls = getPendingClsOrders(r);
         let st = statusBadgeMap[r.trang_thai_hang_doi] || { text: r.trang_thai_hang_doi, cls: "bg-slate-100 text-slate-700" };
         if (pendingCls.length > 0 && r.trang_thai_hang_doi !== "HoanTat") {
@@ -613,17 +748,26 @@ function renderDoctorQueueList() {
                 <td class="p-3 text-right">
                     <button type="button" onclick="selectPatientRecordForExam('${r.ma_ho_so_kham}')"
                             class="px-3 py-1.5 rounded-lg ${isDone ? 'bg-slate-100 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-300' : 'bg-teal-600 hover:bg-teal-700 text-white'} font-bold text-xs inline-flex items-center gap-1 transition whitespace-nowrap">
-                        <span class="material-symbols-outlined text-sm">${isDone ? 'edit_note' : 'stethoscope'}</span>
-                        <span>${isDone ? 'Xem / Sửa' : 'Khám bệnh'}</span>
+                        <span class="material-symbols-outlined text-sm">${isDone ? 'visibility' : 'stethoscope'}</span>
+                        <span>${isDone ? 'Xem kết quả' : 'Khám bệnh'}</span>
                     </button>
                 </td>
             </tr>
         `;
     }).join("");
+
+    renderDoctorPagination(
+        "doc-queue-tbody",
+        "doc-queue-pagination",
+        filtered.length,
+        doctorQueueCurrentPage,
+        DOCTOR_PAGE_SIZE,
+        "goToDoctorQueuePage"
+    );
 }
 
 // =========================================================================
-// 2. CHUYỂN SANG TRANG KHÁM BỆNH & KIỂM TRA CHẶN HOÀN TẤT NẾU THIẾU KQ CLS
+// 2. TRANG KHÁM BỆNH & CHẾ ĐỘ CHỈ XEM KHI ĐÃ HOÀN TẤT KHÁM
 // =========================================================================
 function selectPatientRecordForExam(maHoSoKham) {
     if (!cachedDoctorData) return;
@@ -635,9 +779,39 @@ function selectPatientRecordForExam(maHoSoKham) {
     populateDoctorExamForm(rec);
 }
 
+function updatePrescriptionSectionHeader(rec = null) {
+    const presContainer = document.getElementById("prescription-rows-container");
+    if (!presContainer || !presContainer.parentElement) return;
+    const headerSpan = presContainer.parentElement.querySelector("span.font-bold > span:last-child");
+    const addBtnText = presContainer.parentElement.querySelector('button[onclick*="addPrescriptionRow"] span:last-child');
+
+    if (addBtnText && addBtnText.textContent.trim().startsWith("+")) {
+        addBtnText.textContent = "Thêm thuốc vào đơn";
+    }
+
+    if (headerSpan) {
+        const { maKhoa, tenKhoa } = resolveCurrentDoctorDept(rec);
+        const filteredMeds = getFilteredMedicineCatalog(rec);
+        if (cachedDoctorData && cachedDoctorData.has_khoa_thuoc_mapping && maKhoa) {
+            headerSpan.textContent = `ĐƠN THUỐC ĐIỀU TRỊ NGOẠI TRÚ — ${tenKhoa || maKhoa} (${filteredMeds.length} loại thuốc thuộc khoa)`;
+        } else {
+            headerSpan.textContent = `ĐƠN THUỐC ĐIỀU TRỊ NGOẠI TRÚ (${filteredMeds.length} loại thuốc trong kho)`;
+        }
+    }
+}
+
 function populateDoctorExamForm(rec) {
     currentSelectedRecord = rec;
     removeIcd10FieldFromDOM();
+
+    const isDone = rec.trang_thai_hang_doi === "HoanTat";
+
+    const titleEl = document.getElementById("current-doc-workspace-title");
+    if (titleEl && !document.getElementById("doc-subview-form")?.classList.contains("hidden")) {
+        titleEl.textContent = isDone
+            ? "CHI TIẾT HỒ SƠ KHÁM BỆNH (CHỈ XEM)"
+            : "TRANG KHÁM BỆNH & KÊ ĐƠN THUỐC ĐIỆN TỬ";
+    }
 
     document.getElementById("exam-badge-ba").textContent = `Hồ sơ khám #${rec.ma_ho_so_kham} • STT #${rec.so_thu_tu_kham}`;
     document.getElementById("exam-badge-room").textContent = `Phòng ${rec.so_phong || "P102"} - ${rec.ten_khoa || ""}`;
@@ -658,32 +832,67 @@ function populateDoctorExamForm(rec) {
 
     const allergyStr = rec.tien_su_di_ung_benh_nen || "Không dị ứng thuốc";
     document.getElementById("exam-allergy-text").textContent = allergyStr;
-    document.getElementById("exam-ai-summary-text").textContent =
-        rec.tom_tat_benh_su_ai || `Triệu chứng ban đầu: ${rec.trieu_chung_lam_sang || "Khám lâm sàng"}`;
 
-    document.getElementById("exam-clinical-symptoms").value = rec.trieu_chung_lam_sang || "";
+    const symptomsInput = document.getElementById("exam-clinical-symptoms");
+    const diagInput = document.getElementById("exam-final-diagnosis");
+    const followUpInput = document.getElementById("exam-followup-date");
+    const adviceInput = document.getElementById("exam-doctor-advice");
+
+    if (symptomsInput) symptomsInput.value = rec.trieu_chung_lam_sang || "";
     const cleanDiag = String(rec.ket_luan_chan_doan || "").replace(/^\[[A-Za-z0-9.]+\]\s*/, "");
-    document.getElementById("exam-final-diagnosis").value = cleanDiag;
+    if (diagInput) diagInput.value = cleanDiag;
+    if (followUpInput) {
+        followUpInput.value = rec.ngay_hen_tai_kham
+            ? String(rec.ngay_hen_tai_kham).substring(0, 10)
+            : "";
+    }
+    if (adviceInput) {
+        adviceInput.value = rec.loi_dan_bac_si || (isDone ? "" : "Uống thuốc đúng liều sau ăn no, uống nhiều nước ấm, tái khám nếu triệu chứng không giảm.");
+    }
 
-    document.getElementById("exam-doctor-advice").value =
-        rec.loi_dan_bac_si || "Uống thuốc đúng liều sau ăn no, uống nhiều nước ấm, tái khám nếu triệu chứng không giảm.";
+    // Khóa các ô nhập thông tin khi hồ sơ đã hoàn tất khám (chỉ xem)
+    [symptomsInput, diagInput, followUpInput, adviceInput].forEach(el => {
+        if (!el) return;
+        el.disabled = isDone;
+        el.classList.toggle("bg-slate-100", isDone);
+        el.classList.toggle("cursor-not-allowed", isDone);
+    });
 
-    // Nạp lại danh sách checkbox chỉ định CLS đúng theo chuyên khoa của Bác sĩ
+    // Ẩn khối chỉ định thêm CLS khi đã hoàn tất khám
+    const clsOrderBox = document.getElementById("doc-cls-order-box");
+    if (clsOrderBox) {
+        clsOrderBox.classList.toggle("hidden", isDone);
+    }
+
+    // Ẩn nút thêm thuốc vào đơn khi đã hoàn tất khám
+    const addPresBtn = document.getElementById("btn-add-prescription-row");
+    if (addPresBtn) {
+        addPresBtn.classList.toggle("hidden", isDone);
+    }
+
     renderClsCatalogCheckboxes((cachedDoctorData && cachedDoctorData.cls_catalog) || [], rec);
     renderExistingClsResultsForRecord(rec.cls_orders || []);
+    updatePrescriptionSectionHeader(rec);
+    populateAiStockMedicinesText(getFilteredMedicineCatalog(rec));
 
-    // Khóa nút Hoàn tất khám nếu còn dịch vụ CLS chưa cập nhật kết quả
+    // Xử lý nút Hoàn tất khám: ẩn nếu đã xong, khóa nếu còn CLS chưa có KQ
     const pendingClsList = getPendingClsOrders(rec);
     const submitBtn = document.querySelector('#doc-complete-exam-form button[type="submit"]');
     if (submitBtn) {
-        if (pendingClsList.length > 0) {
+        if (isDone) {
+            submitBtn.classList.add("hidden");
             submitBtn.disabled = true;
-            submitBtn.className = "w-full py-3.5 rounded-xl bg-amber-500 text-white font-extrabold text-sm shadow flex items-center justify-center gap-2 cursor-not-allowed";
-            submitBtn.innerHTML = `<span class="material-symbols-outlined text-xl">hourglass_top</span><span>CHƯA THỂ HOÀN TẤT KHÁM • CÒN ${pendingClsList.length} DỊCH VỤ CLS CHƯA CẬP NHẬT KẾT QUẢ TỪ PHÒNG CLS</span>`;
         } else {
-            submitBtn.disabled = false;
-            submitBtn.className = "w-full py-3.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition";
-            submitBtn.innerHTML = `<span class="material-symbols-outlined text-xl">verified</span><span>HOÀN TẤT KHÁM BỆNH • LƯU BỆNH ÁN & CHUYỂN ĐƠN THUỐC SANG KẾ TOÁN / DƯỢC</span>`;
+            submitBtn.classList.remove("hidden");
+            if (pendingClsList.length > 0) {
+                submitBtn.disabled = true;
+                submitBtn.className = "w-full py-3.5 rounded-xl bg-amber-500 text-white font-extrabold text-sm shadow flex items-center justify-center gap-2 cursor-not-allowed";
+                submitBtn.innerHTML = `<span class="material-symbols-outlined text-xl">hourglass_top</span><span>CHƯA THỂ HOÀN TẤT KHÁM • CÒN ${pendingClsList.length} DỊCH VỤ CLS CHƯA CẬP NHẬT KẾT QUẢ TỪ PHÒNG CLS</span>`;
+            } else {
+                submitBtn.disabled = false;
+                submitBtn.className = "w-full py-3.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition";
+                submitBtn.innerHTML = `<span class="material-symbols-outlined text-xl">verified</span><span>HOÀN TẤT KHÁM BỆNH • LƯU BỆNH ÁN & CHUYỂN ĐƠN THUỐC SANG KẾ TOÁN / DƯỢC</span>`;
+            }
         }
     }
 
@@ -691,13 +900,25 @@ function populateDoctorExamForm(rec) {
     presContainer.innerHTML = "";
     if (rec.prescription_items && rec.prescription_items.length > 0) {
         rec.prescription_items.forEach(item => {
-            addPrescriptionRow(item.ma_thuoc, item.so_luong, item.lieu_dung_huong_dan);
+            addPrescriptionRow(item.ma_thuoc, item.so_luong, item.lieu_dung_huong_dan, isDone);
         });
+    } else if (isDone) {
+        presContainer.innerHTML = `
+            <div class="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-400 italic text-center">
+                Không có đơn thuốc được kê cho hồ sơ này.
+            </div>
+        `;
     } else {
-        addPrescriptionRow();
+        addPrescriptionRow(null, 10, "Ngày uống 2 lần, mỗi lần 1 viên (Sáng - Tối sau ăn)", false);
     }
 
     document.getElementById("ai-consult-allergy").value = allergyStr;
+    renderAiConsultExistingClsImages(rec.cls_orders || []);
+    loadDoctorAiConsultHistory(rec.ma_ho_so_kham);
+
+    const extraFileInput = document.getElementById("ai-consult-files");
+    if (extraFileInput) extraFileInput.value = "";
+
     const clsSummaryText = (rec.cls_orders || [])
         .map(c => `${c.ten_dich_vu_cls}: ${c.ket_qua_cls || "Đang chờ kết quả"}`)
         .join("; ");
@@ -709,7 +930,7 @@ function populateDoctorExamForm(rec) {
 }
 
 function reCallCurrentDoctorPatient() {
-    // Đã tắt thanh thông báo gọi loa theo yêu cầu
+    // Đã tắt thanh thông báo gọi loa
 }
 
 // =========================================================================
@@ -799,7 +1020,6 @@ function renderExistingClsResultsForRecord(clsOrders) {
                     </div>
                 </div>
                 <p class="text-slate-800"><b>Kết quả mô tả:</b> ${c.ket_qua_cls || `<i>Đang chờ Kỹ thuật viên ${phongCls} cập nhật...</i>`}</p>
-                ${c.ai_phan_tich_cls ? `<p class="text-indigo-800"><b>Ghi chú CLS:</b> ${c.ai_phan_tich_cls}</p>` : ""}
                 ${imgsHtml}
             </div>
         `;
@@ -809,6 +1029,11 @@ function renderExistingClsResultsForRecord(clsOrders) {
 async function submitDoctorOrderCls() {
     if (!currentSelectedRecord) {
         showDoctorNoticeModal("Chưa Chọn Bệnh Nhân", "Vui lòng chọn một bệnh nhân từ Danh sách chờ khám trước!", true);
+        return;
+    }
+
+    if (currentSelectedRecord.trang_thai_hang_doi === "HoanTat") {
+        showDoctorNoticeModal("Chỉ Được Xem", "Hồ sơ này đã hoàn tất khám, không thể chỉ định thêm Cận lâm sàng!", true);
         return;
     }
 
@@ -854,42 +1079,155 @@ async function submitDoctorOrderCls() {
 }
 
 // =========================================================================
-// 4. KÊ ĐƠN THUỐC ĐIỆN TỬ & HOÀN TẤT BỆNH ÁN (KHÔNG DÙNG MÃ ICD-10)
+// 4. KÊ ĐƠN THUỐC ĐIỆN TỬ (LỌC THEO KHOA + TÌM KIẾM TÊN THUỐC) & HOÀN TẤT BỆNH ÁN
 // =========================================================================
-function addPrescriptionRow(selectedMedId = null, quantity = 10, dosage = "Ngày uống 2 lần, mỗi lần 1 viên (Sáng - Tối sau ăn)") {
+function renderMedicineDropdownItems(dropdownEl, queryText = "") {
+    const meds = getFilteredMedicineCatalog(currentSelectedRecord);
+    const { tenKhoa, maKhoa } = resolveCurrentDoctorDept(currentSelectedRecord);
+    const normQuery = normalizeSearchText(queryText);
+
+    const matched = !normQuery
+        ? meds
+        : meds.filter(m => {
+            const hay = normalizeSearchText(`${m.ten_thuoc || ""} ${m.hoat_chat || ""} ${m.ma_thuoc || ""}`);
+            return hay.includes(normQuery);
+        });
+
+    if (matched.length === 0) {
+        dropdownEl.innerHTML = `
+            <div class="p-3 text-center text-xs text-slate-400 italic">
+                Không tìm thấy thuốc "${escapeDoctorHtml(queryText)}" trong danh mục ${escapeDoctorHtml(tenKhoa || maKhoa || "khoa")}.
+            </div>
+        `;
+        return;
+    }
+
+    dropdownEl.innerHTML = matched.map(m => {
+        const outOfStock = Number(m.so_luong_ton_kho || 0) <= 0;
+        return `
+            <button type="button"
+                    ${outOfStock ? "disabled" : ""}
+                    onmousedown="selectMedicineFromDropdown(this, '${escapeDoctorHtml(m.ma_thuoc)}')"
+                    class="w-full px-3 py-2 text-left transition flex items-center justify-between gap-2 ${
+                        outOfStock
+                            ? "bg-slate-50 text-slate-400 cursor-not-allowed"
+                            : "hover:bg-teal-50 text-slate-800 cursor-pointer"
+                    }">
+                <div class="min-w-0">
+                    <div class="font-bold text-xs text-slate-900 truncate">${escapeDoctorHtml(m.ten_thuoc)}</div>
+                    <div class="text-[10px] text-slate-500 truncate">${escapeDoctorHtml(m.hoat_chat || "")} • ĐVT: ${escapeDoctorHtml(m.don_vi_tinh || "")}</div>
+                </div>
+                <div class="text-right shrink-0">
+                    <div class="text-[11px] font-bold text-teal-700">${Number(m.don_gia_thuoc || 0).toLocaleString("vi-VN")}đ</div>
+                    <div class="text-[10px] font-semibold ${outOfStock ? 'text-rose-500' : 'text-emerald-600'}">
+                        ${outOfStock ? "Hết kho" : `Tồn: ${m.so_luong_ton_kho}`}
+                    </div>
+                </div>
+            </button>
+        `;
+    }).join("");
+}
+
+function openMedicineSearchDropdown(inputEl) {
+    if (inputEl.disabled) return;
+    document.querySelectorAll(".pres-med-dropdown").forEach(dd => dd.classList.add("hidden"));
+    const picker = inputEl.closest(".pres-med-picker");
+    const dropdown = picker?.querySelector(".pres-med-dropdown");
+    const hiddenId = picker?.querySelector(".pres-med-id");
+    if (!dropdown) return;
+
+    const query = (hiddenId && hiddenId.value) ? "" : inputEl.value;
+    renderMedicineDropdownItems(dropdown, query);
+    dropdown.classList.remove("hidden");
+}
+
+function filterMedicineSearchDropdown(inputEl) {
+    if (inputEl.disabled) return;
+    const picker = inputEl.closest(".pres-med-picker");
+    const dropdown = picker?.querySelector(".pres-med-dropdown");
+    const hiddenId = picker?.querySelector(".pres-med-id");
+    if (hiddenId) hiddenId.value = "";
+    if (!dropdown) return;
+
+    renderMedicineDropdownItems(dropdown, inputEl.value);
+    dropdown.classList.remove("hidden");
+}
+
+function selectMedicineFromDropdown(btnEl, maThuoc) {
+    const picker = btnEl.closest(".pres-med-picker");
+    if (!picker) return;
+    const allMeds = (cachedDoctorData && cachedDoctorData.medicine_catalog) || [];
+    const medObj = allMeds.find(m => String(m.ma_thuoc) === String(maThuoc));
+    if (!medObj) return;
+
+    const hiddenId = picker.querySelector(".pres-med-id");
+    const searchInput = picker.querySelector(".pres-med-search");
+    const dropdown = picker.querySelector(".pres-med-dropdown");
+
+    if (hiddenId) hiddenId.value = medObj.ma_thuoc;
+    if (searchInput) searchInput.value = formatMedicineDisplayLabel(medObj);
+    if (dropdown) dropdown.classList.add("hidden");
+}
+
+function addPrescriptionRow(
+    selectedMedId = null,
+    quantity = 10,
+    dosage = "Ngày uống 2 lần, mỗi lần 1 viên (Sáng - Tối sau ăn)",
+    readOnly = null
+) {
     if (!cachedDoctorData) return;
+    const isReadOnly = readOnly !== null
+        ? Boolean(readOnly)
+        : Boolean(currentSelectedRecord && currentSelectedRecord.trang_thai_hang_doi === "HoanTat");
+
     const container = document.getElementById("prescription-rows-container");
-    const meds = cachedDoctorData.medicine_catalog || [];
+    const filteredMeds = getFilteredMedicineCatalog(currentSelectedRecord);
+    const allMeds = cachedDoctorData.medicine_catalog || [];
+
+    let selectedMed = null;
+    if (selectedMedId) {
+        selectedMed = filteredMeds.find(m => String(m.ma_thuoc) === String(selectedMedId))
+            || allMeds.find(m => String(m.ma_thuoc) === String(selectedMedId))
+            || null;
+    }
 
     const row = document.createElement("div");
     row.className = "prescription-item-row grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-xl border border-teal-200";
 
-    const optionsHtml = meds.map(m => `
-        <option value="${m.ma_thuoc}" ${String(selectedMedId) === String(m.ma_thuoc) ? 'selected' : ''}>
-            ${m.ten_thuoc} (${m.don_vi_tinh} • ${Number(m.don_gia_thuoc).toLocaleString("vi-VN")}đ • Tồn: ${m.so_luong_ton_kho})
-        </option>
-    `).join("");
+    const disabledAttr = isReadOnly ? "disabled" : "";
+    const roClass = isReadOnly ? "bg-slate-100 cursor-not-allowed" : "";
 
     row.innerHTML = `
-        <div class="sm:col-span-5">
-            <select class="pres-med-id w-full h-9 px-2.5 rounded-lg border-slate-300 text-xs font-bold text-slate-800">
-                ${optionsHtml}
-            </select>
+        <div class="${isReadOnly ? 'sm:col-span-6' : 'sm:col-span-5'} pres-med-picker relative">
+            <input type="hidden" class="pres-med-id" value="${selectedMed ? escapeDoctorHtml(selectedMed.ma_thuoc) : ""}"/>
+            ${isReadOnly ? "" : `<span class="material-symbols-outlined text-slate-400 text-base absolute left-2.5 top-2 pointer-events-none">search</span>`}
+            <input type="text"
+                   autocomplete="off"
+                   ${disabledAttr}
+                   value="${selectedMed ? escapeDoctorHtml(formatMedicineDisplayLabel(selectedMed)) : ""}"
+                   placeholder="Bấm vào hoặc nhập tên thuốc để tìm & chọn..."
+                   onfocus="openMedicineSearchDropdown(this)"
+                   oninput="filterMedicineSearchDropdown(this)"
+                   class="pres-med-search w-full h-9 ${isReadOnly ? 'px-3' : 'pl-8 pr-7'} rounded-lg border-slate-300 text-xs font-bold text-slate-800 focus:border-teal-600 focus:ring-teal-500 ${roClass}"/>
+            ${isReadOnly ? "" : `<span class="material-symbols-outlined text-slate-400 text-base absolute right-2 top-2 pointer-events-none">expand_more</span>`}
+            <div class="pres-med-dropdown hidden absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto bg-white border border-teal-300 rounded-xl shadow-xl z-40 divide-y divide-slate-100"></div>
         </div>
         <div class="sm:col-span-2">
-            <input type="number" min="1" value="${quantity}" placeholder="Số lượng"
-                   class="pres-med-qty w-full h-9 px-2.5 rounded-lg border-slate-300 text-xs font-bold text-center text-teal-700"/>
+            <input type="number" min="1" ${disabledAttr} value="${quantity}" placeholder="Số lượng"
+                   class="pres-med-qty w-full h-9 px-2.5 rounded-lg border-slate-300 text-xs font-bold text-center text-teal-700 ${roClass}"/>
         </div>
         <div class="sm:col-span-4">
-            <input type="text" value="${dosage}" placeholder="Liều dùng & cách uống..."
-                   class="pres-med-dosage w-full h-9 px-2.5 rounded-lg border-slate-300 text-xs"/>
+            <input type="text" ${disabledAttr} value="${escapeDoctorHtml(dosage)}" placeholder="Liều dùng & cách uống..."
+                   class="pres-med-dosage w-full h-9 px-2.5 rounded-lg border-slate-300 text-xs ${roClass}"/>
         </div>
-        <div class="sm:col-span-1 text-right">
-            <button type="button" onclick="this.closest('.prescription-item-row').remove()"
-                    class="w-8 h-8 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-bold text-sm transition">
-                ×
-            </button>
-        </div>
+        ${isReadOnly ? "" : `
+            <div class="sm:col-span-1 text-right">
+                <button type="button" onclick="this.closest('.prescription-item-row').remove()"
+                        class="w-8 h-8 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-bold text-sm transition">
+                    ×
+                </button>
+            </div>
+        `}
     `;
     container.appendChild(row);
 }
@@ -898,6 +1236,11 @@ async function submitCompleteExamination(event) {
     event.preventDefault();
     if (!currentSelectedRecord) {
         showDoctorNoticeModal("Chưa Chọn Bệnh Nhân", "Vui lòng chọn một bệnh nhân từ Danh sách chờ khám trước!", true);
+        return;
+    }
+
+    if (currentSelectedRecord.trang_thai_hang_doi === "HoanTat") {
+        showDoctorNoticeModal("Chỉ Được Xem", "Hồ sơ này đã hoàn tất khám, không thể chỉnh sửa lại!", true);
         return;
     }
 
@@ -912,10 +1255,25 @@ async function submitCompleteExamination(event) {
     }
 
     const medRows = Array.from(document.querySelectorAll(".prescription-item-row"));
+    const invalidRow = medRows.find(r => {
+        const typed = (r.querySelector(".pres-med-search")?.value || "").trim();
+        const pickedId = (r.querySelector(".pres-med-id")?.value || "").trim();
+        return typed !== "" && pickedId === "";
+    });
+    if (invalidRow) {
+        showDoctorNoticeModal(
+            "Chưa Chọn Thuốc Từ Danh Sách",
+            "Có dòng thuốc bạn đang nhập tên nhưng chưa bấm chọn từ danh sách gợi ý của khoa. Vui lòng bấm chọn đúng thuốc trong danh sách!",
+            true
+        );
+        invalidRow.querySelector(".pres-med-search")?.focus();
+        return;
+    }
+
     const medicines = medRows.map(r => ({
-        ma_thuoc: r.querySelector(".pres-med-id").value.trim(),
-        so_luong: parseInt(r.querySelector(".pres-med-qty").value || "1", 10),
-        lieu_dung_huong_dan: r.querySelector(".pres-med-dosage").value.trim()
+        ma_thuoc: (r.querySelector(".pres-med-id")?.value || "").trim(),
+        so_luong: parseInt(r.querySelector(".pres-med-qty")?.value || "1", 10),
+        lieu_dung_huong_dan: (r.querySelector(".pres-med-dosage")?.value || "").trim()
     })).filter(m => m.ma_thuoc !== "");
 
     const user = getCurrentUser();
@@ -959,12 +1317,131 @@ async function submitCompleteExamination(event) {
 }
 
 // =========================================================================
-// 5. TRỢ LÝ AI HỘI CHẨN CẬN LÂM SÀNG & PHÁC ĐỒ (FASTAPI CỔNG 8001)
+// 5. TRỢ LÝ AI HỘI CHẨN & PHÁC ĐỒ (TỰ NẠP ẢNH CLS + LƯU LỊCH SỬ MYSQL)
 // =========================================================================
 function populateAiStockMedicinesText(meds) {
     const el = document.getElementById("ai-consult-stock-meds");
     if (!el) return;
-    el.value = meds.map(m => `${m.ten_thuoc} (${m.hoat_chat || m.don_vi_tinh}, tồn: ${m.so_luong_ton_kho})`).join("; ");
+    el.value = (meds || []).map(m => `${m.ten_thuoc} (${m.hoat_chat || m.don_vi_tinh}, tồn: ${m.so_luong_ton_kho})`).join("; ");
+}
+
+function resetAiConsultResultBox() {
+    const resultBox = document.getElementById("ai-consult-result-box");
+    if (!resultBox) return;
+    resultBox.innerHTML = `Hãy chọn một bệnh nhân đang khám và bấm nút <b>"GỬI AI PHÂN TÍCH CẬN LÂM SÀNG & ĐỀ XUẤT PHÁC ĐỒ"</b> ở cột bên trái. AI sẽ phân tích triệu chứng, kết quả CLS và gợi ý đơn thuốc an toàn dựa trên tồn kho thực tế.`;
+}
+
+function renderAiConsultExistingClsImages(clsOrders) {
+    const container = document.getElementById("ai-consult-existing-cls-images");
+    if (!container) return;
+
+    const allImages = [];
+    (clsOrders || []).forEach(order => {
+        (order.images || []).forEach((img, idx) => {
+            if (img && img.duong_dan_anh_cls) {
+                allImages.push({
+                    src: img.duong_dan_anh_cls,
+                    serviceName: order.ten_dich_vu_cls || "Cận lâm sàng",
+                    note: img.ghi_chu_anh || `Ảnh #${idx + 1}`
+                });
+            }
+        });
+    });
+
+    if (allImages.length === 0) {
+        container.className = "p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-400 italic";
+        container.innerHTML = currentSelectedRecord
+            ? "Hồ sơ này hiện chưa có hình ảnh Cận lâm sàng nào từ Phòng CLS."
+            : "Chưa chọn hồ sơ bệnh nhân hoặc chưa có ảnh Cận lâm sàng.";
+        container._clsImagesData = [];
+        return;
+    }
+
+    container.className = "p-3 rounded-xl bg-sky-50/60 border border-sky-200 space-y-2";
+    container.innerHTML = `
+        <div class="text-[11px] font-bold text-sky-900">
+            Đã nạp ${allImages.length} ảnh từ Phòng CLS (tích chọn ảnh muốn gửi AI phân tích):
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+            ${allImages.map((img, i) => `
+                <label class="p-2 rounded-lg bg-white border border-sky-200 hover:border-teal-500 flex items-start gap-2 cursor-pointer transition">
+                    <input type="checkbox" name="ai_existing_cls_img" checked
+                           data-index="${i}"
+                           class="mt-1 rounded text-teal-600 focus:ring-0"/>
+                    <div class="min-w-0 flex-1">
+                        <a href="${img.src}" target="_blank" onclick="event.stopPropagation()" class="block">
+                            <img src="${img.src}" alt="${escapeDoctorHtml(img.note)}"
+                                 class="w-full h-20 object-cover rounded-md border border-slate-200 hover:opacity-90 transition"/>
+                        </a>
+                        <div class="text-[10px] font-bold text-slate-800 truncate mt-1" title="${escapeDoctorHtml(img.serviceName)}">
+                            ${escapeDoctorHtml(img.serviceName)}
+                        </div>
+                        <div class="text-[10px] text-slate-500 truncate" title="${escapeDoctorHtml(img.note)}">
+                            ${escapeDoctorHtml(img.note)}
+                        </div>
+                    </div>
+                </label>
+            `).join("")}
+        </div>
+    `;
+    container._clsImagesData = allImages;
+}
+
+async function imageSrcToFile(src, filename = "cls_image.jpg") {
+    if (!src) return null;
+    if (String(src).startsWith("data:")) {
+        const parts = src.split(",");
+        const mimeMatch = parts[0].match(/:(.*?);/);
+        const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+        const binary = atob(parts[1] || "");
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+        return new File([bytes], filename, { type: mime });
+    }
+    const resp = await fetch(src);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    return new File([blob], filename, { type: blob.type || "image/jpeg" });
+}
+
+function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+    });
+}
+
+async function loadDoctorAiConsultHistory(maHoSoKham) {
+    const resultBox = document.getElementById("ai-consult-result-box");
+    if (!resultBox) return;
+
+    if (!maHoSoKham) {
+        resetAiConsultResultBox();
+        return;
+    }
+
+    const user = getCurrentUser();
+    const maNd = user ? (user.ma_nguoi_dung || user.ma_nhan_vien || "") : "";
+
+    try {
+        const res = await fetch(
+            `${DOCTOR_API_BASE}/ai-consult/history?ma_ho_so_kham=${encodeURIComponent(maHoSoKham)}&ma_nguoi_dung=${encodeURIComponent(maNd)}`,
+            { headers: { "Accept": "application/json" } }
+        );
+        const data = await res.json();
+        if (res.ok && data.status === "success" && data.latest_ai_report) {
+            resultBox.textContent = data.latest_ai_report;
+        } else {
+            resetAiConsultResultBox();
+        }
+    } catch (e) {
+        console.warn("Không thể tải lịch sử hội chẩn AI:", e);
+        resetAiConsultResultBox();
+    }
 }
 
 async function submitDoctorAiConsult() {
@@ -978,18 +1455,58 @@ async function submitDoctorAiConsult() {
     const resultBox = document.getElementById("ai-consult-result-box");
     btn.disabled = true;
     btn.innerHTML = `<span class="material-symbols-outlined animate-spin text-lg">progress_activity</span><span>Bác sĩ AI đang phân tích hình ảnh CLS & phác đồ...</span>`;
-    resultBox.textContent = "⏳ Đang gửi dữ liệu lâm sàng và hình ảnh CLS sang Server AI (Cổng 8001)...";
+    resultBox.textContent = "Đang gửi dữ liệu lâm sàng và hình ảnh CLS sang Server AI (Cổng 8001)...";
 
     const formData = new FormData();
     formData.append("question", question);
     formData.append("tien_su_di_ung", document.getElementById("ai-consult-allergy").value.trim() || "Không có");
     formData.append("danh_muc_thuoc_kho", document.getElementById("ai-consult-stock-meds").value);
 
+    const savedImageSources = [];
+    const remoteImageUrls = [];
+
+    // 1. Ảnh CLS có sẵn của bệnh nhân: URL ngoài đẩy sang FastAPI tự tải để tránh CORS, ảnh Base64/nội bộ gửi dạng file
+    const existingBox = document.getElementById("ai-consult-existing-cls-images");
+    const existingImgs = (existingBox && existingBox._clsImagesData) || [];
+    const checkedExisting = Array.from(document.querySelectorAll('input[name="ai_existing_cls_img"]:checked'));
+
+    for (const cb of checkedExisting) {
+        const idx = Number(cb.dataset.index);
+        const item = existingImgs[idx];
+        if (!item || !item.src) continue;
+        savedImageSources.push(item.src);
+
+        const srcStr = String(item.src);
+        const isExternalUrl = /^https?:\/\//i.test(srcStr) && !srcStr.startsWith(window.location.origin);
+
+        if (isExternalUrl) {
+            remoteImageUrls.push(srcStr);
+        } else {
+            try {
+                const fileObj = await imageSrcToFile(srcStr, `cls_saved_${idx + 1}.jpg`);
+                if (fileObj) {
+                    formData.append("cls_images", fileObj);
+                }
+            } catch (err) {
+                console.warn("Không thể đọc ảnh CLS đính kèm:", err);
+            }
+        }
+    }
+
+    formData.append("cls_image_urls", JSON.stringify(remoteImageUrls));
+
+    // 2. Đính kèm thêm ảnh tải từ máy tính (nếu Bác sĩ chọn thêm)
     const fileInput = document.getElementById("ai-consult-files");
     if (fileInput && fileInput.files.length > 0) {
-        Array.from(fileInput.files).forEach(f => {
+        for (const f of Array.from(fileInput.files)) {
             formData.append("cls_images", f);
-        });
+            try {
+                const dataUrl = await fileToDataUrl(f);
+                if (dataUrl) savedImageSources.push(dataUrl);
+            } catch (err) {
+                console.warn("Không thể chuyển ảnh tải lên sang base64:", err);
+            }
+        }
     }
 
     try {
@@ -998,9 +1515,32 @@ async function submitDoctorAiConsult() {
             body: formData
         });
         const data = await res.json();
-        resultBox.textContent = data.ai_consultation || "Đã hoàn tất phân tích hội chẩn.";
+        const aiConsultation = data.ai_consultation || "Đã hoàn tất phân tích hội chẩn.";
+        resultBox.textContent = aiConsultation;
+
+        // 3. Chỉ lưu vào MySQL khi Gemini trả kết quả thật (không lưu thông báo lỗi quá tải tạm thời)
+        if (!data.is_fallback) {
+            try {
+                const user = getCurrentUser();
+                await fetch(`${DOCTOR_API_BASE}/ai-consult/save`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+                    body: JSON.stringify({
+                        ma_nguoi_dung: user ? (user.ma_nguoi_dung || null) : null,
+                        ma_bac_si: user ? (user.ma_nhan_vien || null) : null,
+                        ma_ho_so_kham: currentSelectedRecord ? currentSelectedRecord.ma_ho_so_kham : "",
+                        ten_benh_nhan: currentSelectedRecord ? currentSelectedRecord.ten_benh_nhan : "",
+                        question: question,
+                        ai_consultation: aiConsultation,
+                        images: savedImageSources
+                    })
+                });
+            } catch (saveErr) {
+                console.warn("Không thể lưu lịch sử hội chẩn AI vào MySQL:", saveErr);
+            }
+        }
     } catch (error) {
-        resultBox.textContent = "⚠️ Không kết nối được tới Server AI (Cổng 8001). Hãy kiểm tra cửa sổ chạy lệnh uvicorn!";
+        resultBox.textContent = "Không kết nối được tới Server AI (Cổng 8001). Hãy kiểm tra cửa sổ chạy lệnh uvicorn!";
     } finally {
         btn.disabled = false;
         btn.innerHTML = `<span class="material-symbols-outlined text-lg">psychology</span><span>GỬI AI PHÂN TÍCH CẬN LÂM SÀNG & ĐỀ XUẤT PHÁC ĐỒ</span>`;
@@ -1008,6 +1548,11 @@ async function submitDoctorAiConsult() {
 }
 
 function applyAiSuggestionToExamForm() {
+    if (currentSelectedRecord && currentSelectedRecord.trang_thai_hang_doi === "HoanTat") {
+        showDoctorNoticeModal("Chỉ Được Xem", "Hồ sơ đang chọn đã hoàn tất khám, không thể chép lời dặn chỉnh sửa lại!", true);
+        return;
+    }
+
     const aiText = document.getElementById("ai-consult-result-box").textContent.trim();
     if (!aiText || aiText.startsWith("Hãy chọn")) return;
 
@@ -1017,20 +1562,27 @@ function applyAiSuggestionToExamForm() {
 }
 
 // =========================================================================
-// 6. TRA CỨU HỒ SƠ BỆNH ÁN & XEM LỊCH SỬ KHÁM CŨ
+// 6. TRA CỨU HỒ SƠ BỆNH ÁN (10 DÒNG / TRANG • CHỈ XEM & XUẤT FILE WORD / PDF)
 // =========================================================================
 function clearDoctorAllRecordsFilters() {
     const kwEl = document.getElementById("doc-all-records-search");
     const dateEl = document.getElementById("doc-all-records-date");
     if (kwEl) kwEl.value = "";
     if (dateEl) dateEl.value = "";
-    renderDoctorAllRecordsTable();
+    renderDoctorAllRecordsTable(true);
 }
 
-function renderDoctorAllRecordsTable() {
+function goToDoctorAllRecordsPage(page) {
+    doctorRecordsCurrentPage = Math.max(1, page);
+    renderDoctorAllRecordsTable(false);
+}
+
+function renderDoctorAllRecordsTable(resetPage = true) {
     if (!cachedDoctorData) return;
     const tbody = document.getElementById("doc-all-records-tbody");
     if (!tbody) return;
+
+    if (resetPage) doctorRecordsCurrentPage = 1;
 
     const keyword = (document.getElementById("doc-all-records-search")?.value || "").toLowerCase().trim();
     const dateFilter = document.getElementById("doc-all-records-date")?.value || "";
@@ -1048,10 +1600,16 @@ function renderDoctorAllRecordsTable() {
 
     if (list.length === 0) {
         tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-slate-500">Không tìm thấy hồ sơ bệnh án nào khớp với bộ lọc.</td></tr>`;
+        renderDoctorPagination("doc-all-records-tbody", "doc-all-records-pagination", 0, 1, DOCTOR_PAGE_SIZE, "goToDoctorAllRecordsPage");
         return;
     }
 
-    tbody.innerHTML = list.map(r => `
+    const totalPages = Math.max(1, Math.ceil(list.length / DOCTOR_PAGE_SIZE));
+    if (doctorRecordsCurrentPage > totalPages) doctorRecordsCurrentPage = totalPages;
+    const startIdx = (doctorRecordsCurrentPage - 1) * DOCTOR_PAGE_SIZE;
+    const pageRows = list.slice(startIdx, startIdx + DOCTOR_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(r => `
         <tr class="hover:bg-slate-50">
             <td class="p-3.5 font-bold text-teal-700">Hồ sơ #${r.ma_ho_so_kham}<br/><span class="text-[10px] text-slate-400">STT #${r.so_thu_tu_kham}</span></td>
             <td class="p-3.5 font-bold text-slate-900">${r.ten_benh_nhan || "-"} (Mã BN: #${r.ma_benh_nhan})<br/><span class="text-[11px] text-indigo-700 font-normal">VNeID: ${r.vneid || "-"}</span></td>
@@ -1062,17 +1620,476 @@ function renderDoctorAllRecordsTable() {
             <td class="p-3.5 max-w-xs">${r.ket_luan_chan_doan || r.trieu_chung_lam_sang || "-"}</td>
             <td class="p-3.5"><span class="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 font-bold text-[11px]">${r.trang_thai_hang_doi}</span></td>
             <td class="p-3.5 text-right">
-                <button type="button" onclick="openRecordFromLookup('${r.ma_ho_so_kham}')"
-                        class="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs transition">
-                    Mở khám
-                </button>
+                <div class="inline-flex items-center justify-end gap-1.5">
+                    <button type="button" onclick="openReadOnlyRecordModal('${r.ma_ho_so_kham}')"
+                            class="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-800 hover:text-white border border-sky-200 font-bold text-xs inline-flex items-center gap-1 whitespace-nowrap transition">
+                        <span class="material-symbols-outlined text-sm">visibility</span>
+                        <span>Xem chi tiết</span>
+                    </button>
+                    <button type="button" onclick="exportDoctorRecordWord('${r.ma_ho_so_kham}')"
+                            class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white border border-emerald-200 font-bold text-xs inline-flex items-center gap-1 whitespace-nowrap transition"
+                            title="Xuất file bệnh án (.doc)">
+                        <span class="material-symbols-outlined text-sm">download</span>
+                        <span>Xuất file</span>
+                    </button>
+                </div>
             </td>
         </tr>
     `).join("");
+
+    renderDoctorPagination(
+        "doc-all-records-tbody",
+        "doc-all-records-pagination",
+        list.length,
+        doctorRecordsCurrentPage,
+        DOCTOR_PAGE_SIZE,
+        "goToDoctorAllRecordsPage"
+    );
 }
 
 function openRecordFromLookup(maHoSoKham) {
-    selectPatientRecordForExam(maHoSoKham);
+    openReadOnlyRecordModal(maHoSoKham);
+}
+
+function ensureReadOnlyRecordModalDOM() {
+    if (document.getElementById("doctor-readonly-record-modal")) return;
+
+    const modal = document.createElement("div");
+    modal.id = "doctor-readonly-record-modal";
+    modal.className = "fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center p-4";
+    modal.addEventListener("click", (e) => {
+        if (e.target === modal) closeReadOnlyRecordModal();
+    });
+
+    modal.innerHTML = `
+        <div class="bg-white rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl border border-sky-200 animate-[fadeIn_0.18s_ease-out]">
+            <div class="px-6 py-4 bg-gradient-to-r from-teal-700 to-sky-700 text-white flex items-center justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <span class="material-symbols-outlined text-2xl">description</span>
+                    <div>
+                        <h3 id="ro-rec-title" class="font-heading font-extrabold text-base">Chi Tiết Hồ Sơ Bệnh Án</h3>
+                        <p id="ro-rec-subtitle" class="text-[11px] text-teal-100">Chế độ chỉ xem • Không thể thêm, sửa hoặc xóa dữ liệu</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeReadOnlyRecordModal()"
+                        class="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition">
+                    <span class="material-symbols-outlined text-lg">close</span>
+                </button>
+            </div>
+
+            <div id="ro-rec-body" class="p-6 overflow-y-auto space-y-5 text-xs flex-1 bg-slate-50/60"></div>
+
+            <div class="px-6 py-3.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span class="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                    <span class="material-symbols-outlined text-sm text-sky-600">lock</span>
+                    Hồ sơ đang ở chế độ chỉ đọc (Read-only)
+                </span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="exportDoctorRecordWord(currentReadOnlyRecordId)"
+                            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 transition">
+                        <span class="material-symbols-outlined text-sm">description</span>
+                        <span>Tải file Word (.doc)</span>
+                    </button>
+                    <button type="button" onclick="printDoctorMedicalRecord(currentReadOnlyRecordId)"
+                            class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs inline-flex items-center gap-1.5 transition">
+                        <span class="material-symbols-outlined text-sm">print</span>
+                        <span>In / Xuất PDF</span>
+                    </button>
+                    <button type="button" onclick="closeReadOnlyRecordModal()"
+                            class="px-5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">
+                        Đóng lại
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+}
+
+function openReadOnlyRecordModal(maHoSoKham) {
+    if (!cachedDoctorData) return;
+    const rec = (cachedDoctorData.queue_records || []).find(r => String(r.ma_ho_so_kham) === String(maHoSoKham));
+    if (!rec) return;
+
+    currentReadOnlyRecordId = rec.ma_ho_so_kham;
+    ensureReadOnlyRecordModalDOM();
+
+    document.getElementById("ro-rec-title").textContent = `Hồ Sơ Bệnh Án #${rec.ma_ho_so_kham} (STT #${rec.so_thu_tu_kham || 1})`;
+    document.getElementById("ro-rec-subtitle").textContent =
+        `Bệnh nhân: ${rec.ten_benh_nhan || "-"} • Phòng ${rec.so_phong || "-"} (${rec.ten_khoa || ""}) • Chế độ chỉ xem`;
+
+    const clsOrders = rec.cls_orders || [];
+    const clsHtml = clsOrders.length === 0
+        ? `<div class="p-3 rounded-xl bg-white border border-slate-200 text-slate-400 italic">Không có chỉ định Cận lâm sàng.</div>`
+        : clsOrders.map(c => {
+            const imgs = (c.images || []).length > 0
+                ? `<div class="flex flex-wrap gap-2 mt-2">` +
+                    c.images.map(img => `
+                        <a href="${img.duong_dan_anh_cls}" target="_blank" class="block">
+                            <img src="${img.duong_dan_anh_cls}" class="w-20 h-20 object-cover rounded-lg border border-indigo-200 hover:scale-105 transition"/>
+                        </a>
+                    `).join("") +
+                  `</div>`
+                : "";
+            return `
+                <div class="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-bold text-indigo-900">${escapeDoctorHtml(c.ten_dich_vu_cls)} (#${escapeDoctorHtml(c.ma_chi_dinh_cls)})</span>
+                        <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">${escapeDoctorHtml(c.trang_thai_thuc_hien || "")}</span>
+                    </div>
+                    <p class="text-slate-700"><b>Kết quả:</b> ${escapeDoctorHtml(c.ket_qua_cls || "Chưa có kết quả")}</p>
+                    ${imgs}
+                </div>
+            `;
+        }).join("");
+
+    const presItems = rec.prescription_items || [];
+    const presHtml = presItems.length === 0
+        ? `<div class="p-3 rounded-xl bg-white border border-slate-200 text-slate-400 italic">Chưa có đơn thuốc được kê cho hồ sơ này.</div>`
+        : `
+            <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                <table class="w-full text-left border-collapse text-xs">
+                    <thead>
+                        <tr class="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                            <th class="p-2.5">Tên thuốc</th>
+                            <th class="p-2.5 text-center">Số lượng</th>
+                            <th class="p-2.5">Liều dùng & hướng dẫn</th>
+                            <th class="p-2.5 text-right">Đơn giá</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        ${presItems.map(item => `
+                            <tr>
+                                <td class="p-2.5 font-bold text-slate-900">
+                                    ${escapeDoctorHtml(item.ten_thuoc || item.ma_thuoc)}
+                                    <div class="text-[10px] font-normal text-slate-500">${escapeDoctorHtml(item.hoat_chat || "")}</div>
+                                </td>
+                                <td class="p-2.5 text-center font-bold text-teal-700">${item.so_luong} ${escapeDoctorHtml(item.don_vi_tinh || "")}</td>
+                                <td class="p-2.5 text-slate-700">${escapeDoctorHtml(item.lieu_dung_huong_dan || "-")}</td>
+                                <td class="p-2.5 text-right font-semibold">${Number(item.don_gia_luc_ke || 0).toLocaleString("vi-VN")}đ</td>
+                            </tr>
+                        `).join("")}
+                    </tbody>
+                </table>
+            </div>
+        `;
+
+    document.getElementById("ro-rec-body").innerHTML = `
+        <!-- 1. Thông tin hành chính -->
+        <div class="p-4 rounded-xl bg-white border border-slate-200 space-y-2">
+            <h4 class="font-heading font-bold text-sm text-teal-900 border-b border-slate-100 pb-2">1. Thông Tin Hành Chính & Khám Bệnh</h4>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div><span class="text-slate-500">Họ tên:</span> <b class="text-slate-900 uppercase">${escapeDoctorHtml(rec.ten_benh_nhan || "-")}</b></div>
+                <div><span class="text-slate-500">Mã BN:</span> <b class="text-teal-700">#${escapeDoctorHtml(rec.ma_benh_nhan || "-")}</b></div>
+                <div><span class="text-slate-500">VNeID:</span> <b class="font-mono text-indigo-700">${escapeDoctorHtml(rec.vneid || "-")}</b></div>
+                <div><span class="text-slate-500">Ngày sinh / GT:</span> <b>${rec.ngay_sinh ? String(rec.ngay_sinh).substring(0, 10) : "-"} (${escapeDoctorHtml(rec.gioi_tinh || "-")})</b></div>
+                <div><span class="text-slate-500">SĐT:</span> <b>${escapeDoctorHtml(rec.so_dien_thoai || "-")}</b></div>
+                <div><span class="text-slate-500">Thẻ BHYT:</span> <b class="text-emerald-700">${escapeDoctorHtml(rec.so_the_bhyt || "Không có")}</b></div>
+                <div><span class="text-slate-500">Bác sĩ khám:</span> <b>${escapeDoctorHtml(rec.ten_bac_si || "-")}</b></div>
+                <div><span class="text-slate-500">Tiếp nhận:</span> <b>${escapeDoctorHtml(rec.thoi_gian_tiep_nhan || "-")}</b></div>
+                <div><span class="text-slate-500">Trạng thái:</span> <span class="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 font-bold text-[10px]">${escapeDoctorHtml(rec.trang_thai_hang_doi || "-")}</span></div>
+            </div>
+        </div>
+
+        <!-- 2. Chỉ số sinh hiệu -->
+        <div class="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+            <h4 class="font-heading font-bold text-sm text-teal-900 border-b border-slate-100 pb-2">2. Chỉ Số Sinh Hiệu</h4>
+            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
+                <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><div class="text-[10px] text-slate-500">Mạch</div><div class="font-extrabold text-teal-700">${rec.mach || "--"} l/p</div></div>
+                <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><div class="text-[10px] text-slate-500">Nhiệt độ</div><div class="font-extrabold text-amber-600">${rec.nhiet_do || "--"} °C</div></div>
+                <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><div class="text-[10px] text-slate-500">Huyết áp</div><div class="font-extrabold text-rose-600">${rec.huyet_ap || "--"}</div></div>
+                <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><div class="text-[10px] text-slate-500">Nhịp thở</div><div class="font-extrabold text-slate-800">${rec.nhip_tho || "--"} l/p</div></div>
+                <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><div class="text-[10px] text-slate-500">Cân nặng</div><div class="font-extrabold text-slate-800">${rec.can_nang || "--"} kg</div></div>
+                <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><div class="text-[10px] text-slate-500">Chiều cao</div><div class="font-extrabold text-slate-800">${rec.chieu_cao || "--"} cm</div></div>
+            </div>
+        </div>
+
+        <!-- 3. Lâm sàng & Chẩn đoán -->
+        <div class="p-4 rounded-xl bg-white border border-slate-200 space-y-2">
+            <h4 class="font-heading font-bold text-sm text-teal-900 border-b border-slate-100 pb-2">3. Khám Lâm Sàng & Kết Luận Chẩn Đoán</h4>
+            <p><span class="font-bold text-rose-700">Tiền sử dị ứng / Bệnh nền:</span> ${escapeDoctorHtml(rec.tien_su_di_ung_benh_nen || "Không có")}</p>
+            <p><span class="font-bold text-slate-700">Triệu chứng lâm sàng:</span> ${escapeDoctorHtml(rec.trieu_chung_lam_sang || "-")}</p>
+            <p><span class="font-bold text-emerald-800">Kết luận chẩn đoán:</span> <b class="text-emerald-700">${escapeDoctorHtml(rec.ket_luan_chan_doan || "Chưa kết luận")}</b></p>
+            <p><span class="font-bold text-slate-700">Lời dặn của Bác sĩ:</span> ${escapeDoctorHtml(rec.loi_dan_bac_si || "-")}</p>
+            <p><span class="font-bold text-slate-700">Ngày hẹn tái khám:</span> ${escapeDoctorHtml(rec.ngay_hen_tai_kham || "Không hẹn")}</p>
+        </div>
+
+        <!-- 4. Cận lâm sàng -->
+        <div class="space-y-2">
+            <h4 class="font-heading font-bold text-sm text-indigo-900">4. Chỉ Định & Kết Quả Cận Lâm Sàng (${clsOrders.length})</h4>
+            ${clsHtml}
+        </div>
+
+        <!-- 5. Đơn thuốc đã kê -->
+        <div class="space-y-2">
+            <h4 class="font-heading font-bold text-sm text-teal-900">5. Đơn Thuốc Điều Trị Ngoại Trú (${presItems.length} loại thuốc)</h4>
+            ${presHtml}
+        </div>
+    `;
+
+    const modal = document.getElementById("doctor-readonly-record-modal");
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+}
+
+function closeReadOnlyRecordModal() {
+    currentReadOnlyRecordId = null;
+    const modal = document.getElementById("doctor-readonly-record-modal");
+    if (modal) {
+        modal.classList.add("hidden");
+        modal.classList.remove("flex");
+    }
+}
+
+/**
+ * Dựng nội dung HTML chuẩn mẫu Bệnh án ngoại trú A4 (dùng chung cho Xuất Word .doc và In/Xuất PDF)
+ */
+function buildPrintableMedicalRecordHtml(rec) {
+    const clsOrders = rec.cls_orders || [];
+    const presItems = rec.prescription_items || [];
+    const now = new Date();
+    const ngayIn = `Ngày ${String(now.getDate()).padStart(2, "0")} tháng ${String(now.getMonth() + 1).padStart(2, "0")} năm ${now.getFullYear()}`;
+    const docName = rec.ten_bac_si || (getCurrentUser()?.ho_ten) || "Bác sĩ phụ trách";
+
+    const clsRowsHtml = clsOrders.length === 0
+        ? `<tr><td colspan="4" style="padding:8px; border:1px solid #94a3b8; text-align:center; color:#64748b; font-style:italic;">Không có chỉ định Cận lâm sàng</td></tr>`
+        : clsOrders.map((c, idx) => `
+            <tr>
+                <td style="padding:7px; border:1px solid #94a3b8; text-align:center;">${idx + 1}</td>
+                <td style="padding:7px; border:1px solid #94a3b8;"><b>${escapeDoctorHtml(c.ten_dich_vu_cls)}</b> (#${escapeDoctorHtml(c.ma_chi_dinh_cls)})</td>
+                <td style="padding:7px; border:1px solid #94a3b8; text-align:center;">Phòng ${escapeDoctorHtml(c.phong_cls || "P201")}</td>
+                <td style="padding:7px; border:1px solid #94a3b8;">${escapeDoctorHtml(c.ket_qua_cls || "Chưa có kết quả")}</td>
+            </tr>
+        `).join("");
+
+    let tongTienThuoc = 0;
+    const presRowsHtml = presItems.length === 0
+        ? `<tr><td colspan="5" style="padding:8px; border:1px solid #94a3b8; text-align:center; color:#64748b; font-style:italic;">Không có đơn thuốc kê đơn</td></tr>`
+        : presItems.map((item, idx) => {
+            const thanhTien = Number(item.so_luong || 0) * Number(item.don_gia_luc_ke || 0);
+            tongTienThuoc += thanhTien;
+            return `
+                <tr>
+                    <td style="padding:7px; border:1px solid #94a3b8; text-align:center;">${idx + 1}</td>
+                    <td style="padding:7px; border:1px solid #94a3b8;">
+                        <b>${escapeDoctorHtml(item.ten_thuoc || item.ma_thuoc)}</b>
+                        ${item.hoat_chat ? `<br/><span style="font-size:11px; color:#475569;">(${escapeDoctorHtml(item.hoat_chat)})</span>` : ""}
+                    </td>
+                    <td style="padding:7px; border:1px solid #94a3b8; text-align:center;"><b>${item.so_luong}</b> ${escapeDoctorHtml(item.don_vi_tinh || "")}</td>
+                    <td style="padding:7px; border:1px solid #94a3b8;">${escapeDoctorHtml(item.lieu_dung_huong_dan || "-")}</td>
+                    <td style="padding:7px; border:1px solid #94a3b8; text-align:right;">${thanhTien.toLocaleString("vi-VN")}đ</td>
+                </tr>
+            `;
+        }).join("") + `
+            <tr style="background:#f8fafc; font-weight:bold;">
+                <td colspan="4" style="padding:7px; border:1px solid #94a3b8; text-align:right;">Tổng tiền thuốc dự kiến:</td>
+                <td style="padding:7px; border:1px solid #94a3b8; text-align:right; color:#0f766e;">${tongTienThuoc.toLocaleString("vi-VN")}đ</td>
+            </tr>
+        `;
+
+    return `
+        <div style="font-family: 'Times New Roman', Times, serif; color: #0f172a; font-size: 13pt; line-height: 1.45;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse; margin-bottom:14px;">
+                <tr>
+                    <td width="58%" style="vertical-align:top;">
+                        <div style="font-size:11pt; font-weight:bold;">SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG</div>
+                        <div style="font-size:12pt; font-weight:bold; color:#0f766e;">TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</div>
+                        <div style="font-size:10pt; color:#475569;">Địa chỉ: Phường Hải Châu, TP. Đà Nẵng • ĐT: (0236) 3822 292</div>
+                    </td>
+                    <td width="42%" style="vertical-align:top; text-align:right; font-size:11pt;">
+                        <div><b>Mã hồ sơ:</b> #${escapeDoctorHtml(rec.ma_ho_so_kham)}</div>
+                        <div><b>STT khám:</b> #${escapeDoctorHtml(rec.so_thu_tu_kham || 1)}</div>
+                        <div><b>Ngày khám:</b> ${escapeDoctorHtml(extractRecordDateYmd(rec) || "-")}</div>
+                    </td>
+                </tr>
+            </table>
+
+            <div style="text-align:center; margin:14px 0 18px;">
+                <div style="font-size:16pt; font-weight:bold; text-transform:uppercase;">HỒ SƠ BỆNH ÁN KHÁM CHỮA BỆNH NGOẠI TRÚ</div>
+                <div style="font-size:11.5pt; font-weight:bold; color:#0f766e; margin-top:4px;">
+                    ${escapeDoctorHtml(rec.ten_khoa || "Khoa Khám Bệnh")} — Phòng ${escapeDoctorHtml(rec.so_phong || "P102")}
+                </div>
+            </div>
+
+            <div style="font-weight:bold; font-size:12.5pt; margin-bottom:6px; border-bottom:1px solid #cbd5e1; padding-bottom:3px;">
+                I. THÔNG TIN HÀNH CHÍNH BỆNH NHÂN
+            </div>
+            <table width="100%" cellpadding="4" cellspacing="0" style="border-collapse:collapse; font-size:12pt; margin-bottom:14px;">
+                <tr>
+                    <td width="50%"><b>Họ và tên:</b> <span style="text-transform:uppercase;">${escapeDoctorHtml(rec.ten_benh_nhan || "-")}</span></td>
+                    <td width="50%"><b>Mã bệnh nhân:</b> #${escapeDoctorHtml(rec.ma_benh_nhan || "-")}</td>
+                </tr>
+                <tr>
+                    <td><b>Ngày sinh:</b> ${rec.ngay_sinh ? escapeDoctorHtml(String(rec.ngay_sinh).substring(0, 10)) : "-"}  |  <b>Giới tính:</b> ${escapeDoctorHtml(rec.gioi_tinh || "-")}</td>
+                    <td><b>Số định danh VNeID:</b> ${escapeDoctorHtml(rec.vneid || "-")}</td>
+                </tr>
+                <tr>
+                    <td><b>Số điện thoại:</b> ${escapeDoctorHtml(rec.so_dien_thoai || "-")}</td>
+                    <td><b>Số thẻ BHYT:</b> ${escapeDoctorHtml(rec.so_the_bhyt || "Không có BHYT")}</td>
+                </tr>
+                <tr>
+                    <td colspan="2"><b>Địa chỉ:</b> ${escapeDoctorHtml(rec.dia_chi || "Phường Hải Châu, TP. Đà Nẵng")}</td>
+                </tr>
+                <tr>
+                    <td colspan="2"><b>Tiền sử dị ứng / Bệnh nền:</b> ${escapeDoctorHtml(rec.tien_su_di_ung_benh_nen || "Không có")}</td>
+                </tr>
+            </table>
+
+            <div style="font-weight:bold; font-size:12.5pt; margin-bottom:6px; border-bottom:1px solid #cbd5e1; padding-bottom:3px;">
+                II. CHỈ SỐ SINH HIỆU (KHÁM SÀNG LỌC)
+            </div>
+            <table width="100%" cellpadding="6" cellspacing="0" style="border-collapse:collapse; font-size:11.5pt; text-align:center; margin-bottom:14px;">
+                <tr style="background:#f1f5f9; font-weight:bold;">
+                    <td style="border:1px solid #94a3b8;">Mạch</td>
+                    <td style="border:1px solid #94a3b8;">Nhiệt độ</td>
+                    <td style="border:1px solid #94a3b8;">Huyết áp</td>
+                    <td style="border:1px solid #94a3b8;">Nhịp thở</td>
+                    <td style="border:1px solid #94a3b8;">Cân nặng</td>
+                    <td style="border:1px solid #94a3b8;">Chiều cao</td>
+                </tr>
+                <tr>
+                    <td style="border:1px solid #94a3b8;"><b>${rec.mach || "--"}</b> lần/phút</td>
+                    <td style="border:1px solid #94a3b8;"><b>${rec.nhiet_do || "--"}</b> °C</td>
+                    <td style="border:1px solid #94a3b8;"><b>${rec.huyet_ap || "--"}</b> mmHg</td>
+                    <td style="border:1px solid #94a3b8;"><b>${rec.nhip_tho || "--"}</b> lần/phút</td>
+                    <td style="border:1px solid #94a3b8;"><b>${rec.can_nang || "--"}</b> kg</td>
+                    <td style="border:1px solid #94a3b8;"><b>${rec.chieu_cao || "--"}</b> cm</td>
+                </tr>
+            </table>
+
+            <div style="font-weight:bold; font-size:12.5pt; margin-bottom:6px; border-bottom:1px solid #cbd5e1; padding-bottom:3px;">
+                III. KHÁM LÂM SÀNG & KẾT LUẬN CHẨN ĐOÁN
+            </div>
+            <div style="font-size:12pt; margin-bottom:14px;">
+                <p style="margin:4px 0;"><b>Triệu chứng lâm sàng:</b> ${escapeDoctorHtml(rec.trieu_chung_lam_sang || "-")}</p>
+                <p style="margin:4px 0;"><b>Kết luận chẩn đoán:</b> <b>${escapeDoctorHtml(rec.ket_luan_chan_doan || "Chưa kết luận")}</b></p>
+                <p style="margin:4px 0;"><b>Lời dặn của Bác sĩ:</b> ${escapeDoctorHtml(rec.loi_dan_bac_si || "-")}</p>
+                <p style="margin:4px 0;"><b>Ngày hẹn tái khám:</b> ${escapeDoctorHtml(rec.ngay_hen_tai_kham || "Không hẹn tái khám")}</p>
+            </div>
+
+            <div style="font-weight:bold; font-size:12.5pt; margin-bottom:6px; border-bottom:1px solid #cbd5e1; padding-bottom:3px;">
+                IV. CHỈ ĐỊNH & KẾT QUẢ CẬN LÂM SÀNG (${clsOrders.length})
+            </div>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse; font-size:11.5pt; margin-bottom:14px;">
+                <thead>
+                    <tr style="background:#f1f5f9; font-weight:bold;">
+                        <th style="padding:7px; border:1px solid #94a3b8; width:8%;">STT</th>
+                        <th style="padding:7px; border:1px solid #94a3b8; text-align:left; width:34%;">Tên dịch vụ Cận lâm sàng</th>
+                        <th style="padding:7px; border:1px solid #94a3b8; width:16%;">Phòng</th>
+                        <th style="padding:7px; border:1px solid #94a3b8; text-align:left;">Kết quả mô tả</th>
+                    </tr>
+                </thead>
+                <tbody>${clsRowsHtml}</tbody>
+            </table>
+
+            <div style="font-weight:bold; font-size:12.5pt; margin-bottom:6px; border-bottom:1px solid #cbd5e1; padding-bottom:3px;">
+                V. ĐƠN THUỐC ĐIỀU TRỊ NGOẠI TRÚ (${presItems.length} loại thuốc)
+            </div>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse; font-size:11.5pt; margin-bottom:22px;">
+                <thead>
+                    <tr style="background:#f1f5f9; font-weight:bold;">
+                        <th style="padding:7px; border:1px solid #94a3b8; width:7%;">STT</th>
+                        <th style="padding:7px; border:1px solid #94a3b8; text-align:left; width:30%;">Tên thuốc & Hoạt chất</th>
+                        <th style="padding:7px; border:1px solid #94a3b8; width:15%;">Số lượng</th>
+                        <th style="padding:7px; border:1px solid #94a3b8; text-align:left;">Liều dùng & Cách uống</th>
+                        <th style="padding:7px; border:1px solid #94a3b8; text-align:right; width:16%;">Thành tiền</th>
+                    </tr>
+                </thead>
+                <tbody>${presRowsHtml}</tbody>
+            </table>
+
+            <table width="100%" cellpadding="4" cellspacing="0" style="border-collapse:collapse; margin-top:16px; font-size:12pt;">
+                <tr>
+                    <td width="50%" style="text-align:center; vertical-align:top;">
+                        <b>NGƯỜI BỆNH / NGƯỜI NHÀ</b><br/>
+                        <span style="font-size:10.5pt; font-style:italic;">(Ký, ghi rõ họ tên)</span>
+                    </td>
+                    <td width="50%" style="text-align:center; vertical-align:top;">
+                        <span style="font-size:11pt; font-style:italic;">Đà Nẵng, ${ngayIn}</span><br/>
+                        <b>BÁC SĨ KHÁM BỆNH</b><br/>
+                        <span style="font-size:10.5pt; font-style:italic;">(Ký, ghi rõ họ tên)</span><br/><br/><br/><br/>
+                        <b>${escapeDoctorHtml(docName)}</b>
+                    </td>
+                </tr>
+            </table>
+        </div>
+    `;
+}
+
+/**
+ * Tải trực tiếp File Bệnh Án dạng Word (.doc)
+ */
+function exportDoctorRecordWord(maHoSoKham) {
+    if (!cachedDoctorData || !maHoSoKham) return;
+    const rec = (cachedDoctorData.queue_records || []).find(r => String(r.ma_ho_so_kham) === String(maHoSoKham));
+    if (!rec) {
+        showDoctorNoticeModal("Không Tìm Thấy Hồ Sơ", `Không tìm thấy hồ sơ #${maHoSoKham} để xuất file!`, true);
+        return;
+    }
+
+    const bodyHtml = buildPrintableMedicalRecordHtml(rec);
+    const wordDoc = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:w="urn:schemas-microsoft-com:office:word"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+            <meta charset="utf-8"/>
+            <title>Ho_So_Benh_An_${rec.ma_ho_so_kham}</title>
+            <style>
+                @page { size: A4 portrait; margin: 18mm 16mm; }
+                body { margin: 0; padding: 0; }
+            </style>
+        </head>
+        <body>${bodyHtml}</body>
+        </html>
+    `;
+
+    const blob = new Blob(["\uFEFF" + wordDoc], { type: "application/msword;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Benh_An_${rec.ma_ho_so_kham}_${rec.ma_benh_nhan || "BN"}.doc`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Mở cửa sổ In / Lưu PDF Bệnh Án chuẩn khổ A4
+ */
+function printDoctorMedicalRecord(maHoSoKham) {
+    if (!cachedDoctorData || !maHoSoKham) return;
+    const rec = (cachedDoctorData.queue_records || []).find(r => String(r.ma_ho_so_kham) === String(maHoSoKham));
+    if (!rec) return;
+
+    const bodyHtml = buildPrintableMedicalRecordHtml(rec);
+    const printWin = window.open("", "_blank", "width=900,height=780");
+    if (!printWin) {
+        window.print();
+        return;
+    }
+
+    printWin.document.write(`
+        <!DOCTYPE html>
+        <html lang="vi">
+        <head>
+            <meta charset="utf-8"/>
+            <title>Hồ Sơ Bệnh Án #${rec.ma_ho_so_kham} - ${rec.ten_benh_nhan || ""}</title>
+            <style>
+                @page { size: A4 portrait; margin: 16mm; }
+                body { margin: 0; padding: 16px; background: #fff; }
+            </style>
+        </head>
+        <body>
+            <div style="max-width:780px; margin:0 auto;">${bodyHtml}</div>
+            <script>
+                window.onload = function() {
+                    setTimeout(function() { window.print(); }, 300);
+                };
+            </script>
+        </body>
+        </html>
+    `);
+    printWin.document.close();
 }
 
 async function openPatientHistoryModal() {

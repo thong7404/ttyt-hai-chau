@@ -140,6 +140,287 @@ class NotificationApiController extends Controller
     }
 
     /**
+     * 0. GỬI HÓA ĐƠN THANH TOÁN VIỆN PHÍ (CLS ĐỢT 1 / PHÍ KHÁM & THUỐC ĐỢT 2) VỀ GMAIL BỆNH NHÂN
+     */
+    public function sendPaymentInvoiceEmail(string $maHoaDon): array
+    {
+        $this->ensureNotificationTableExists();
+
+        $hd = DB::table('HOA_DON_VIEN_PHI as hd')
+            ->join('HO_SO_KHAM_BENH as hs', 'hd.ma_ho_so_kham', '=', 'hs.ma_ho_so_kham')
+            ->join('BENH_NHAN as bn', 'hs.ma_benh_nhan', '=', 'bn.ma_benh_nhan')
+            ->leftJoin('NGUOI_DUNG as nd', 'bn.ma_nguoi_dung', '=', 'nd.ma_nguoi_dung')
+            ->leftJoin('NHAN_VIEN as nv_bs', 'hs.ma_nhan_vien', '=', 'nv_bs.ma_nhan_vien')
+            ->leftJoin('KHOA as k', 'nv_bs.ma_khoa', '=', 'k.ma_khoa')
+            ->where('hd.ma_hoa_don', trim($maHoaDon))
+            ->select(
+                'hd.*',
+                'hs.ma_benh_nhan',
+                'hs.ket_luan_chan_doan',
+                'bn.so_the_bhyt',
+                'bn.stk_ngan_hang',
+                'nd.ma_nguoi_dung',
+                'nd.ho_ten as ten_benh_nhan',
+                'nd.email as email_benh_nhan',
+                'nd.vneid',
+                'k.ten_khoa'
+            )
+            ->first();
+
+        if (!$hd) {
+            return [
+                'email_sent' => false,
+                'email'      => null,
+                'note'       => 'Không tìm thấy dữ liệu hóa đơn để gửi Gmail.'
+            ];
+        }
+
+        $isCls = $hd->loai_hoa_don === 'Dot1_ThuTienCLS';
+        $loaiLabel = $isCls
+            ? 'Cận lâm sàng (Đợt 1)'
+            : 'Phí khám & Đơn thuốc (Đợt 2)';
+
+        $ptttMap = [
+            'ChuyenKhoan_VietQR' => 'Chuyển khoản VietQR',
+            'ViDienTu_VNeID'     => 'Ví điện tử VNeID',
+            'TienMat'            => 'Tiền mặt tại Quầy P104',
+        ];
+        $ptttLabel = $ptttMap[$hd->phuong_thuc_thanh_toan ?? ''] ?? ($hd->phuong_thuc_thanh_toan ?: 'Chuyển khoản VietQR');
+
+        $items = DB::table('CHI_TIET_HOA_DON')
+            ->where('ma_hoa_don', $hd->ma_hoa_don)
+            ->get();
+
+        // Nếu là Đợt 2 (Phí khám & Thuốc), lấy thêm danh sách chi tiết từng loại thuốc trong đơn
+        $prescriptionItems = collect([]);
+        if (!$isCls) {
+            $donThuoc = DB::table('DON_THUOC')->where('ma_ho_so_kham', $hd->ma_ho_so_kham)->first();
+            if ($donThuoc) {
+                $prescriptionItems = DB::table('CHI_TIET_DON_THUOC as ct')
+                    ->join('DANH_MUC_THUOC as t', 'ct.ma_thuoc', '=', 't.ma_thuoc')
+                    ->where('ct.ma_don_thuoc', $donThuoc->ma_don_thuoc)
+                    ->select('ct.*', 't.ten_thuoc', 't.don_vi_tinh')
+                    ->get();
+            }
+        }
+
+        $fmt = fn($num) => number_format((float) $num, 0, ',', '.') . 'đ';
+        $esc = fn($str) => htmlspecialchars((string) ($str ?? ''), ENT_QUOTES, 'UTF-8');
+
+        $tenBn = $hd->ten_benh_nhan ?: 'Quý bệnh nhân';
+        $email = trim((string) ($hd->email_benh_nhan ?? ''));
+        $thoiGianThu = $hd->thoi_gian_thu ?: Carbon::now('Asia/Ho_Chi_Minh')->format('Y-m-d H:i:s');
+        $hasBhyt = !empty($hd->so_the_bhyt);
+        $bhytText = $hasBhyt ? ($hd->so_the_bhyt . ' (Hưởng 80%)') : 'Không áp dụng BHYT';
+        $stkVien = $hd->stk_benh_vien ?: '0041000888999 - Vietcombank (TTYT Phường Hải Châu)';
+
+        // Dựng các dòng bảng Chi tiết hạng mục thanh toán
+        $itemsHtml = '';
+        if ($items->isNotEmpty()) {
+            foreach ($items as $idx => $it) {
+                $stt = $idx + 1;
+                $itemsHtml .= "
+                    <tr>
+                        <td style='padding:8px; border:1px solid #e2e8f0; text-align:center;'>{$stt}</td>
+                        <td style='padding:8px; border:1px solid #e2e8f0; font-weight:bold; color:#0f172a;'>{$esc($it->ten_hang_muc)}</td>
+                        <td style='padding:8px; border:1px solid #e2e8f0; text-align:center;'>" . (int) $it->so_luong . "</td>
+                        <td style='padding:8px; border:1px solid #e2e8f0; text-align:right;'>{$fmt($it->don_gia)}</td>
+                        <td style='padding:8px; border:1px solid #e2e8f0; text-align:right; font-weight:bold; color:#0f766e;'>{$fmt($it->thanh_tien)}</td>
+                    </tr>";
+            }
+        } else {
+            $fallbackName = $isCls ? 'Dịch vụ Cận lâm sàng chỉ định' : ('Công khám & Đơn thuốc ' . ($hd->ten_khoa ?: 'Chuyên khoa'));
+            $itemsHtml = "
+                <tr>
+                    <td style='padding:8px; border:1px solid #e2e8f0; text-align:center;'>1</td>
+                    <td style='padding:8px; border:1px solid #e2e8f0; font-weight:bold; color:#0f172a;'>{$esc($fallbackName)}</td>
+                    <td style='padding:8px; border:1px solid #e2e8f0; text-align:center;'>1</td>
+                    <td style='padding:8px; border:1px solid #e2e8f0; text-align:right;'>{$fmt($hd->tong_tien_goc)}</td>
+                    <td style='padding:8px; border:1px solid #e2e8f0; text-align:right; font-weight:bold; color:#0f766e;'>{$fmt($hd->tong_tien_goc)}</td>
+                </tr>";
+        }
+
+        // Dựng bảng Chi tiết đơn thuốc (chỉ hiện ở Đợt 2 khi có thuốc kê đơn)
+        $presBlockHtml = '';
+        if ($prescriptionItems->isNotEmpty()) {
+            $presRows = '';
+            foreach ($prescriptionItems as $med) {
+                $medTotal = (float) $med->so_luong * (float) $med->don_gia_luc_ke;
+                $presRows .= "
+                    <tr>
+                        <td style='padding:7px 8px; border:1px solid #ccfbf1;'>
+                            <b style='color:#0f172a;'>{$esc($med->ten_thuoc)}</b><br/>
+                            <span style='font-size:11px; color:#64748b;'>{$esc($med->lieu_dung_huong_dan)}</span>
+                        </td>
+                        <td style='padding:7px 8px; border:1px solid #ccfbf1; text-align:center;'>" . (int) $med->so_luong . " {$esc($med->don_vi_tinh)}</td>
+                        <td style='padding:7px 8px; border:1px solid #ccfbf1; text-align:right;'>{$fmt($med->don_gia_luc_ke)}</td>
+                        <td style='padding:7px 8px; border:1px solid #ccfbf1; text-align:right; font-weight:bold; color:#0f766e;'>{$fmt($medTotal)}</td>
+                    </tr>";
+            }
+
+            $presBlockHtml = "
+                <h3 style='margin:18px 0 8px; font-size:14px; color:#0f766e;'>Chi tiết đơn thuốc điều trị ngoại trú</h3>
+                <table width='100%' cellpadding='0' cellspacing='0' style='border-collapse:collapse; font-size:12px; margin-bottom:16px;'>
+                    <thead>
+                        <tr style='background:#f0fdfa; color:#115e59;'>
+                            <th style='padding:8px; border:1px solid #99f6e4; text-align:left;'>Tên thuốc & Liều dùng</th>
+                            <th style='padding:8px; border:1px solid #99f6e4; text-align:center;' width='16%'>Số lượng</th>
+                            <th style='padding:8px; border:1px solid #99f6e4; text-align:right;' width='20%'>Đơn giá</th>
+                            <th style='padding:8px; border:1px solid #99f6e4; text-align:right;' width='22%'>Thành tiền</th>
+                        </tr>
+                    </thead>
+                    <tbody>{$presRows}</tbody>
+                </table>";
+        }
+
+        $nextStepNote = $isCls
+            ? "Quý bệnh nhân vui lòng mang mã hóa đơn này đến khu <b>Cận lâm sàng (Phòng P201–P206)</b> để thực hiện kỹ thuật theo chỉ định của Bác sĩ."
+            : "Quý bệnh nhân vui lòng đến <b>Quầy Dược (Phòng P105)</b> để lĩnh thuốc theo đơn. Chúc Quý bệnh nhân mau chóng bình phục!";
+
+        $tieuDe = "Hóa đơn thanh toán {$loaiLabel} [#{$hd->ma_hoa_don}]";
+
+        $htmlBody = "
+        <div style='font-family: Arial, Helvetica, sans-serif; max-width: 650px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 14px; overflow: hidden; background: #ffffff; color: #1e293b;'>
+            <div style='background: linear-gradient(135deg, #0d9488 0%, #0284c7 100%); color: #ffffff; padding: 22px 24px;'>
+                <div style='font-size: 11px; font-weight: bold; letter-spacing: 1px; opacity: 0.9;'>SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG</div>
+                <h2 style='margin: 4px 0 0; font-size: 20px;'>TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</h2>
+                <p style='margin: 6px 0 0; font-size: 13px; opacity: 0.95;'>HÓA ĐƠN THANH TOÁN ĐIỆN TỬ • " . mb_strtoupper($loaiLabel, 'UTF-8') . "</p>
+            </div>
+
+            <div style='padding: 22px 24px; font-size: 13px; line-height: 1.6;'>
+                <p style='margin: 0 0 14px;'>
+                    Xin chào <b>{$esc($tenBn)}</b>,<br/>
+                    Quầy Thu Ngân Viện Phí (P104) xác nhận đã thu tiền thành công cho giao dịch của bạn:
+                </p>
+
+                <table width='100%' cellpadding='6' cellspacing='0' style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; margin-bottom:16px;'>
+                    <tr>
+                        <td width='38%' style='color:#64748b;'>Mã hóa đơn / Hồ sơ:</td>
+                        <td><b style='color:#0f766e;'>#{$esc($hd->ma_hoa_don)}</b> • Hồ sơ <b>#{$esc($hd->ma_ho_so_kham)}</b></td>
+                    </tr>
+                    <tr>
+                        <td style='color:#64748b;'>Mã bệnh nhân / VNeID:</td>
+                        <td><b>#{$esc($hd->ma_benh_nhan)}</b>" . (!empty($hd->vneid) ? " • VNeID: <b>{$esc($hd->vneid)}</b>" : "") . "</td>
+                    </tr>
+                    <tr>
+                        <td style='color:#64748b;'>Thẻ BHYT:</td>
+                        <td><b style='color:#047857;'>{$esc($bhytText)}</b></td>
+                    </tr>
+                    <tr>
+                        <td style='color:#64748b;'>Thời gian thanh toán:</td>
+                        <td><b>{$esc($thoiGianThu)}</b></td>
+                    </tr>
+                    <tr>
+                        <td style='color:#64748b;'>Hình thức / Mã GD:</td>
+                        <td><b>{$esc($ptttLabel)}</b>" . (!empty($hd->ma_giao_dich_ngan_hang) ? " ({$esc($hd->ma_giao_dich_ngan_hang)})" : "") . "</td>
+                    </tr>
+                    <tr>
+                        <td style='color:#64748b;'>STK Bệnh viện nhận:</td>
+                        <td>{$esc($stkVien)}</td>
+                    </tr>
+                </table>
+
+                <h3 style='margin:0 0 8px; font-size:14px; color:#0f172a;'>Chi tiết hạng mục thanh toán</h3>
+                <table width='100%' cellpadding='0' cellspacing='0' style='border-collapse:collapse; font-size:13px; margin-bottom:16px;'>
+                    <thead>
+                        <tr style='background:#0d9488; color:#ffffff;'>
+                            <th style='padding:8px; border:1px solid #0f766e; text-align:center;' width='8%'>STT</th>
+                            <th style='padding:8px; border:1px solid #0f766e; text-align:left;'>Hạng mục thanh toán</th>
+                            <th style='padding:8px; border:1px solid #0f766e; text-align:center;' width='10%'>SL</th>
+                            <th style='padding:8px; border:1px solid #0f766e; text-align:right;' width='20%'>Đơn giá</th>
+                            <th style='padding:8px; border:1px solid #0f766e; text-align:right;' width='22%'>Thành tiền</th>
+                        </tr>
+                    </thead>
+                    <tbody>{$itemsHtml}</tbody>
+                </table>
+
+                {$presBlockHtml}
+
+                <table width='100%' cellpadding='6' cellspacing='0' style='background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; font-size:13px;'>
+                    <tr>
+                        <td style='color:#334155;'>1. Tổng chi phí gốc:</td>
+                        <td style='text-align:right; font-weight:bold;'>{$fmt($hd->tong_tien_goc)}</td>
+                    </tr>
+                    <tr>
+                        <td style='color:#15803d;'>2. Quỹ Bảo hiểm Y tế (BHYT) chi trả:</td>
+                        <td style='text-align:right; font-weight:bold; color:#15803d;'>- {$fmt($hd->tien_bhyt_chi_tra)}</td>
+                    </tr>
+                    <tr>
+                        <td style='font-size:14px; font-weight:bold; color:#0f766e; border-top:1px solid #86efac; padding-top:8px;'>
+                            3. SỐ TIỀN BỆNH NHÂN ĐÃ THANH TOÁN:
+                        </td>
+                        <td style='text-align:right; font-size:16px; font-weight:bold; color:#e11d48; border-top:1px solid #86efac; padding-top:8px;'>
+                            {$fmt($hd->tien_benh_nhan_tra)}
+                        </td>
+                    </tr>
+                </table>
+
+                <p style='margin:16px 0 0; padding:12px; background:#f8fafc; border-left:4px solid #0284c7; font-size:12px; color:#334155;'>
+                    {$nextStepNote}
+                </p>
+            </div>
+
+            <div style='background:#f8fafc; border-top:1px solid #e2e8f0; padding:14px 24px; font-size:11px; color:#64748b; text-align:center;'>
+                Trung tâm Y tế Phường Hải Châu, TP. Đà Nẵng • Đường dây nóng 24/7: (0236) 3822 292<br/>
+                Email hóa đơn điện tử gửi tự động từ Hệ thống Quản lý Khám chữa bệnh (HIS).
+            </div>
+        </div>";
+
+        $emailSent = false;
+        $note = '';
+
+        if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            try {
+                Mail::html($htmlBody, function ($message) use ($email, $tenBn, $tieuDe) {
+                    $message->to($email, $tenBn)
+                            ->subject('[TTYT Phường Hải Châu] ' . $tieuDe);
+                });
+                $emailSent = true;
+                $note = "Đã gửi hóa đơn thanh toán về Gmail: {$email}";
+            } catch (\Throwable $e) {
+                $note = "Đã lưu thanh toán nhưng chưa gửi được Gmail ({$email}): " . $e->getMessage();
+            }
+        } else {
+            $note = 'Bệnh nhân chưa cập nhật địa chỉ Gmail nên không gửi được email hóa đơn.';
+        }
+
+        // Lưu thêm 1 dòng thông báo vào bảng THONG_BAO để bệnh nhân xem lại trên website
+        if (!empty($hd->ma_nguoi_dung)) {
+            $marker = "[#{$hd->ma_hoa_don}]";
+            $existsTb = DB::table('THONG_BAO')
+                ->where('ma_nguoi_dung', $hd->ma_nguoi_dung)
+                ->where('tieu_de', 'like', '%' . $marker . '%')
+                ->exists();
+
+            if (!$existsTb) {
+                $maThongBao = $this->generateNextCode('THONG_BAO', 'ma_thong_bao', 'TB', 3);
+                $noiDungTb = "Xác nhận thanh toán thành công {$loaiLabel} (Hồ sơ #{$hd->ma_ho_so_kham}):\n"
+                    . "• Mã hóa đơn: #{$hd->ma_hoa_don}\n"
+                    . "• Tổng chi phí gốc: {$fmt($hd->tong_tien_goc)}\n"
+                    . "• Quỹ BHYT chi trả: {$fmt($hd->tien_bhyt_chi_tra)}\n"
+                    . "• Bệnh nhân đã thanh toán: {$fmt($hd->tien_benh_nhan_tra)}\n"
+                    . "• Hình thức: {$ptttLabel}" . (!empty($hd->ma_giao_dich_ngan_hang) ? " ({$hd->ma_giao_dich_ngan_hang})" : "") . "\n"
+                    . ($emailSent ? "• Hóa đơn điện tử chi tiết đã được gửi về Gmail: {$email}." : "");
+
+                DB::table('THONG_BAO')->insert([
+                    'ma_thong_bao'   => $maThongBao,
+                    'ma_nguoi_dung'  => $hd->ma_nguoi_dung,
+                    'loai_thong_bao' => 'HoaDonThanhToan',
+                    'tieu_de'        => $tieuDe,
+                    'noi_dung'       => $noiDungTb,
+                    'ngay_tao'       => Carbon::now('Asia/Ho_Chi_Minh')
+                ]);
+            }
+        }
+
+        return [
+            'email_sent' => $emailSent,
+            'email'      => $email !== '' ? $email : null,
+            'note'       => $note
+        ];
+    }
+
+    /**
      * 1. LẤY DANH SÁCH THÔNG BÁO CỦA NGƯỜI DÙNG (VÀ TỰ ĐỘNG QUÉT NHẮC LỊCH HẸN TRƯỚC 1 NGÀY)
      */
     public function getUserNotifications(Request $request, $maNguoiDung)

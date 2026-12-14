@@ -63,7 +63,7 @@
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
                     MySQL Trực Tuyến (`ttyt_haichau_db`)
                 </span>
-                <span class="hidden md:inline">✉️ ttythaichau@danang.gov.vn</span>
+                <span class="hidden md:inline">ttythaichau@danang.gov.vn</span>
             </div>
         </div>
     </div>
@@ -255,7 +255,7 @@
             <!-- SUBVIEW: QUÉT THẺ BHYT & PHIẾU TIẾP NHẬN BỆNH NHÂN -->
             <div id="reception-subview-form" class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
 
-                <!-- Cột trái (5/12): Quét thẻ BHYT 2 mặt + Lịch hẹn chờ tiếp nhận -->
+                <!-- Cột trái (5/12): Quét thẻ BHYT mặt trước + Lịch hẹn chờ tiếp nhận -->
                 <div class="lg:col-span-5 space-y-5">
                     <div class="hospital-card rounded-2xl p-5 space-y-4">
                         <div class="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -264,42 +264,31 @@
                                     <span class="material-symbols-outlined text-xl">document_scanner</span>
                                 </div>
                                 <div>
-                                    <h3 class="font-heading font-bold text-sm text-teal-950">Quét Thẻ BHYT Mặt Trước & Mặt Sau</h3>
-                                    <p class="text-[11px] text-slate-500">AI Vision đọc 2 mặt thẻ tự điền thông tin</p>
+                                    <h3 class="font-heading font-bold text-sm text-teal-950">Quét Thẻ BHYT (AI OCR)</h3>
+                                    <p class="text-[11px] text-slate-500">AI Vision đọc ảnh mặt trước thẻ tự động điền phiếu</p>
                                 </div>
                             </div>
-                            <span class="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">AI OCR 2 Mặt</span>
+                            <span class="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">AI OCR</span>
                         </div>
 
-                        <div class="grid grid-cols-2 gap-3 text-xs">
-                            <div class="p-3 rounded-xl bg-teal-50/50 border border-dashed border-teal-300 text-center space-y-2">
-                                <span class="font-bold text-teal-800 block text-[11px]">① MẶT TRƯỚC THẺ BHYT *</span>
-                                <img id="bhyt-front-preview" src="" class="hidden w-full h-24 object-cover rounded-lg border border-teal-200 mx-auto"/>
-                                <label class="w-full py-2 px-3 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition">
-                                    <span class="material-symbols-outlined text-sm">upload_file</span>
-                                    <span>Tải Mặt Trước</span>
-                                    <input type="file" accept="image/*" class="hidden" onchange="handleSelectBhytSide(event, 'front')"/>
-                                </label>
-                            </div>
-
-                            <div class="p-3 rounded-xl bg-sky-50/50 border border-dashed border-sky-300 text-center space-y-2">
-                                <span class="font-bold text-sky-800 block text-[11px]">② MẶT SAU THẺ BHYT</span>
-                                <img id="bhyt-back-preview" src="" class="hidden w-full h-24 object-cover rounded-lg border border-sky-200 mx-auto"/>
-                                <label class="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition">
-                                    <span class="material-symbols-outlined text-sm">flip_camera_android</span>
-                                    <span>Tải Mặt Sau</span>
-                                    <input type="file" accept="image/*" class="hidden" onchange="handleSelectBhytSide(event, 'back')"/>
-                                </label>
-                            </div>
+                        <div class="p-4 rounded-xl bg-teal-50/50 border border-dashed border-teal-300 text-center space-y-2.5 text-xs">
+                            <span class="font-bold text-teal-800 block text-[11px] uppercase">Ảnh Mặt Trước Thẻ BHYT *</span>
+                            <img id="bhyt-front-preview" src="" alt="Xem trước mặt trước thẻ BHYT"
+                                 class="hidden w-full max-h-40 object-contain rounded-lg border border-teal-200 bg-white mx-auto p-1"/>
+                            <label class="w-full py-2.5 px-4 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition">
+                                <span class="material-symbols-outlined text-base">upload_file</span>
+                                <span>Tải Ảnh Mặt Trước Thẻ BHYT</span>
+                                <input id="bhyt-front-input" type="file" accept="image/*" class="hidden" onchange="handleSelectBhytSide(event, 'front')"/>
+                            </label>
                         </div>
 
                         <button type="button" id="btn-run-ocr" onclick="scanBhytWithAi()"
                                 class="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-xs transition">
-                            
-                            <span>AI QUÉT 2 MẶT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM</span>
+                            <span class="material-symbols-outlined text-base">auto_fix_high</span>
+                            <span>AI QUÉT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM</span>
                         </button>
                         <p id="ocr-status-msg" class="text-[11px] text-slate-400 text-center">
-                            Tải lên mặt trước (và mặt sau nếu có) rồi bấm nút quét AI.
+                            Tải lên ảnh mặt trước thẻ BHYT rồi bấm nút quét AI để tự động điền thông tin.
                         </p>
                     </div>
 
@@ -327,7 +316,7 @@
                                 <span>Phiếu Tiếp Nhận Bệnh Nhân & Cấp Số Thứ Tự</span>
                             </h3>
                             <p class="text-xs text-slate-500 mt-0.5">
-                                Sau khi xác nhận, bệnh nhân sẽ được cấp số và đẩy sang Hàng đợi Khám sàng lọc
+                                Hệ thống tự đối chiếu hồ sơ cũ theo VNeID / BHYT / SĐT, cấp số thứ tự và đẩy sang Hàng đợi Khám sàng lọc
                             </p>
                         </div>
                         <button type="button" onclick="resetReceptionForm()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs">
@@ -364,7 +353,7 @@
                                 <input id="rec-sdt" type="tel" required placeholder="0905xxxxxx" class="w-full h-10 px-3 rounded-xl border-slate-300 text-xs font-semibold"/>
                             </div>
                             <div>
-                                <label class="font-bold text-slate-700 block mb-1">Số định danh VNeID </label>
+                                <label class="font-bold text-slate-700 block mb-1">Số định danh VNeID</label>
                                 <input id="rec-vneid" type="text" placeholder="04820000xxxx" class="w-full h-10 px-3 rounded-xl border-slate-300 font-mono font-bold text-teal-700 text-xs"/>
                             </div>
                         </div>
@@ -375,32 +364,31 @@
                                     <span class="material-symbols-outlined text-base text-teal-600">health_and_safety</span>
                                     THÔNG TIN THẺ BẢO HIỂM Y TẾ (BHYT) & TÀI KHOẢN NGÂN HÀNG
                                 </span>
-                                
                             </div>
 
                             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                 <div>
-                                    <label class="font-semibold text-slate-700 block mb-1">Mã số thẻ BHYT </label>
+                                    <label class="font-semibold text-slate-700 block mb-1">Mã số thẻ BHYT</label>
                                     <input id="rec-so-bhyt" type="text" placeholder="GD448..." class="w-full h-9 px-3 rounded-lg border-slate-300 bg-white font-bold text-teal-700 uppercase text-xs"/>
                                 </div>
                                 <div>
-                                    <label class="font-semibold text-slate-700 block mb-1">Hạn sử dụng thẻ </label>
+                                    <label class="font-semibold text-slate-700 block mb-1">Hạn sử dụng thẻ</label>
                                     <input id="rec-han-bhyt" type="date" class="w-full h-9 px-3 rounded-lg border-slate-300 bg-white text-xs"/>
                                 </div>
                                 <div>
-                                    <label class="font-semibold text-slate-700 block mb-1">Nơi đăng ký BHYT </label>
+                                    <label class="font-semibold text-slate-700 block mb-1">Nơi đăng ký BHYT</label>
                                     <input id="rec-noi-kcb" type="text" value="TTYT Phường Hải Châu" class="w-full h-9 px-3 rounded-lg border-slate-300 bg-white text-xs"/>
                                 </div>
                             </div>
 
                             <div>
-                                <label class="font-semibold text-slate-700 block mb-1">Số tài khoản ngân hàng của Bệnh nhân </label>
+                                <label class="font-semibold text-slate-700 block mb-1">Số tài khoản ngân hàng của Bệnh nhân</label>
                                 <input id="rec-stk-ngan-hang" type="text" placeholder="VD: 987691004 - MB Bank" class="w-full h-9 px-3 rounded-lg border-slate-300 bg-white text-xs font-semibold"/>
                             </div>
                         </div>
 
                         <div>
-                            <label class="font-bold text-slate-700 block mb-1">Địa chỉ cư trú </label>
+                            <label class="font-bold text-slate-700 block mb-1">Địa chỉ cư trú</label>
                             <input id="rec-dia-chi" type="text" placeholder="Số nhà, đường, phường Hải Châu, TP. Đà Nẵng" class="w-full h-10 px-3.5 rounded-xl border-slate-300 text-xs"/>
                         </div>
 
@@ -440,7 +428,7 @@
             <div id="reception-subview-lookup" class="hidden hospital-card rounded-2xl p-6 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
-                        <h3 class="font-heading font-bold text-base text-teal-950">🔍 Tra Cứu Toàn Bộ Danh Sách Bệnh Nhân Đặt Lịch Hẹn</h3>
+                        <h3 class="font-heading font-bold text-base text-teal-950">Tra Cứu Toàn Bộ Danh Sách Bệnh Nhân Đặt Lịch Hẹn</h3>
                         <p class="text-xs text-slate-500">Lọc theo Chuyên khoa, Bác sĩ khám, Trạng thái, Ngày hẹn và sắp xếp thứ tự ngày từ đầu tới cuối</p>
                     </div>
                     <button type="button" onclick="clearLookupFilters()"
@@ -529,8 +517,6 @@
         <!-- ================================================================= -->
         <section id="staff-panel-vitals" class="hidden space-y-6">
 
-            
-
             <!-- ============================================================= -->
             <!-- TRANG 2.1: BẢNG DANH SÁCH BỆNH NHÂN CHỜ ĐO & ĐÃ ĐO SINH HIỆU   -->
             <!-- ============================================================= -->
@@ -549,7 +535,7 @@
                     </button>
                 </div>
 
-                <!-- Thanh công cụ Bộ lọc: Tìm kiếm + Chuyên khoa + Trạng thái đo + Ngày tiếp nhận + Sắp xếp ngày -->
+                <!-- Thanh công cụ Bộ lọc -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
                     <div class="lg:col-span-3">
                         <label class="font-bold text-slate-700 block mb-1">Tìm kiếm bệnh nhân</label>
@@ -692,7 +678,7 @@
                     <div id="vitals-form-card" class="lg:col-span-8 hospital-card rounded-2xl p-6 space-y-4">
                         <div class="border-b border-slate-100 pb-3">
                             <h3 class="font-heading font-bold text-base text-teal-950">
-                                Phiếu Nhập Chỉ Số Sinh Hiệu & Khám Sàng Lọc 
+                                Phiếu Nhập Chỉ Số Sinh Hiệu & Khám Sàng Lọc
                             </h3>
                             <p id="vitals-selected-patient-label" class="text-xs font-semibold text-amber-700 mt-0.5">
                                 Nhập chỉ số sinh hiệu của bệnh nhân
@@ -701,8 +687,6 @@
 
                         <form onsubmit="submitVitalSigns(event)" class="space-y-4 text-xs">
                             <input type="hidden" id="vt-ma-ho-so"/>
-                            <input type="hidden" id="vt-trieu-chung-goc"/>
-                            <input type="hidden" id="vt-tien-su-goc"/>
 
                             <div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
                                 <div>
@@ -737,19 +721,6 @@
                                 </div>
                             </div>
 
-                            <div class="p-4 rounded-xl bg-teal-50/60 border border-teal-200 space-y-2">
-                                <div class="flex items-center justify-between">
-                                    <label class="font-bold text-teal-900">Tóm tắt bệnh sử & cảnh báo sinh hiệu bởi AI </label>
-                                    <button type="button" id="btn-ai-summarize" onclick="generateAiVisitSummary()"
-                                            class="px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1 shadow-2xs">
-                                        <span class="material-symbols-outlined text-sm">auto_awesome</span>
-                                        <span>AI Tự Động Tóm Tắt Ngay</span>
-                                    </button>
-                                </div>
-                                <textarea id="vt-ai-summary" rows="3" placeholder="Bấm nút AI Tự Động Tóm Tắt hoặc nhập ghi chú sàng lọc gửi Bác sĩ..."
-                                          class="w-full p-3 rounded-xl border-slate-300 bg-white text-xs"></textarea>
-                            </div>
-
                             <button type="submit" class="w-full py-3.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-2 transition">
                                 <span class="material-symbols-outlined text-lg">send</span>
                                 <span>LƯU KẾT QUẢ KHÁM SÀNG LỌC & CHUYỂN VÀO PHÒNG BÁC SĨ</span>
@@ -781,7 +752,7 @@
                 <!-- Tiêu đề & Nút Đặt lại bộ lọc -->
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
-                        <h3 class="font-heading font-bold text-base text-teal-950">🔬 Bảng Danh Sách Chỉ Định Cận Lâm Sàng</h3>
+                        <h3 class="font-heading font-bold text-base text-teal-950">Bảng Danh Sách Chỉ Định Cận Lâm Sàng</h3>
                         <p class="text-xs text-slate-500">Tra cứu theo tên, mã chỉ định, lọc theo loại dịch vụ CLS, trạng thái thực hiện, ngày và sắp xếp thứ tự</p>
                     </div>
                     <button type="button" onclick="clearClsFilters()"
@@ -791,7 +762,7 @@
                     </button>
                 </div>
 
-                <!-- Thanh công cụ Bộ lọc: Tìm kiếm + Dịch vụ CLS + Trạng thái + Ngày + Sắp xếp -->
+                <!-- Thanh công cụ Bộ lọc -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
                     <div class="lg:col-span-3">
                         <label class="font-bold text-slate-700 block mb-1">Tìm kiếm bệnh nhân</label>
@@ -927,7 +898,7 @@
                     <div id="cls-form-card" class="lg:col-span-8 hospital-card rounded-2xl p-6 space-y-4">
                         <div class="border-b border-slate-100 pb-3">
                             <h3 class="font-heading font-bold text-base text-teal-950">
-                                Phiếu Nhập Kết Quả & Đa Hình Ảnh Cận Lâm Sàng 
+                                Phiếu Nhập Kết Quả & Đa Hình Ảnh Cận Lâm Sàng
                             </h3>
                             <p id="cls-selected-order-label" class="text-xs font-semibold text-sky-700 mt-0.5">
                                 Nhập chỉ số xét nghiệm hoặc mô tả siêu âm / X-Quang của bệnh nhân
@@ -938,21 +909,14 @@
                             <input type="hidden" id="cls-ma-chi-dinh"/>
 
                             <div>
-                                <label class="font-bold text-slate-700 block mb-1">Mô tả kết quả xét nghiệm / siêu âm / X-Quang  *</label>
+                                <label class="font-bold text-slate-700 block mb-1">Mô tả kết quả xét nghiệm / siêu âm / X-Quang *</label>
                                 <textarea id="cls-ket-qua-text" rows="4" required
                                           placeholder="Nhập chỉ số xét nghiệm hoặc mô tả hình ảnh siêu âm, X-quang..."
                                           class="w-full p-3 rounded-xl border-slate-300 text-xs"></textarea>
                             </div>
 
-                            <div>
-                                <label class="font-bold text-slate-700 block mb-1">Nhận định sơ bộ / Ghi chú kỹ thuật viên </label>
-                                <input id="cls-ai-note" type="text"
-                                       placeholder="Ghi chú gửi Bác sĩ lâm sàng..."
-                                       class="w-full h-10 px-3 rounded-xl border-slate-300 text-xs"/>
-                            </div>
-
                             <div class="p-4 rounded-xl bg-sky-50/60 border border-dashed border-sky-300 space-y-2.5">
-                                <span class="font-bold text-sky-900 block">Đính kèm nhiều ảnh kết quả CLS :</span>
+                                <span class="font-bold text-sky-900 block">Đính kèm nhiều ảnh kết quả CLS:</span>
                                 <input type="file" multiple accept="image/*" onchange="handleSelectMultipleClsImages(event)"
                                        class="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3.5 file:rounded-lg file:border-0 file:bg-sky-600 file:text-white file:font-bold cursor-pointer"/>
                                 <div id="cls-images-preview-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1"></div>
