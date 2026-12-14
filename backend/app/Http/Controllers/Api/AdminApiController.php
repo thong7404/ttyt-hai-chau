@@ -167,23 +167,25 @@ class AdminApiController extends Controller
     }
 
     /**
-     * 1. LẤY DỮ LIỆU TỔNG QUAN 6 PHÂN HỆ CHO TRANG ADMIN (BAO GỒM LỊCH LÀM VIỆC)
+     * 1. LẤY DỮ LIỆU TỔNG QUAN 7 PHÂN HỆ CHO TRANG ADMIN (BAO GỒM LỊCH LÀM VIỆC & PHÂN QUYỀN KHOA-CLS/THUỐC)
      */
     public function getOverviewData()
     {
         try {
-            $ndList     = $this->safeGetTable('NGUOI_DUNG');
-            $nvList     = $this->safeGetTable('NHAN_VIEN');
-            $bnList     = $this->safeGetTable('BENH_NHAN');
-            $khoaList   = $this->safeGetTable('KHOA');
-            $phongList  = $this->safeGetTable('PHONG');
-            $llvList    = $this->safeGetTable('LICH_LAM_VIEC');
-            $lhList     = $this->safeGetTable('LICH_HEN_KHAM');
-            $thuocList  = $this->safeGetTable('DANH_MUC_THUOC');
-            $clsList    = $this->safeGetTable('DANH_MUC_CAN_LAM_SANG');
-            $hsList     = $this->safeGetTable('HO_SO_KHAM_BENH');
-            $hdList     = $this->safeGetTable('HOA_DON_VIEN_PHI');
-            $aiChatList = $this->safeGetTable('PHIEN_TRO_CHUYEN_AI');
+            $ndList        = $this->safeGetTable('NGUOI_DUNG');
+            $nvList        = $this->safeGetTable('NHAN_VIEN');
+            $bnList        = $this->safeGetTable('BENH_NHAN');
+            $khoaList      = $this->safeGetTable('KHOA');
+            $phongList     = $this->safeGetTable('PHONG');
+            $llvList       = $this->safeGetTable('LICH_LAM_VIEC');
+            $lhList        = $this->safeGetTable('LICH_HEN_KHAM');
+            $thuocList     = $this->safeGetTable('DANH_MUC_THUOC');
+            $clsList       = $this->safeGetTable('DANH_MUC_CAN_LAM_SANG');
+            $hsList        = $this->safeGetTable('HO_SO_KHAM_BENH');
+            $hdList        = $this->safeGetTable('HOA_DON_VIEN_PHI');
+            $aiChatList    = $this->safeGetTable('PHIEN_TRO_CHUYEN_AI');
+            $khoaClsList   = Schema::hasTable('KHOA_DICH_VU_CLS') ? $this->safeGetTable('KHOA_DICH_VU_CLS') : collect([]);
+            $khoaThuocList = Schema::hasTable('KHOA_THUOC') ? $this->safeGetTable('KHOA_THUOC') : collect([]);
 
             $ndById    = $ndList->keyBy('ma_nguoi_dung');
             $nvById    = $nvList->keyBy('ma_nhan_vien');
@@ -319,20 +321,464 @@ class AdminApiController extends Controller
             })->values();
 
             return response()->json([
-                'status'       => 'success',
-                'stats'        => $stats,
-                'users'        => $users,
-                'departments'  => $khoaList->values(),
-                'rooms'        => $rooms,
-                'schedules'    => $schedules,
-                'medicines'    => $thuocList->values(),
-                'cls_services' => $clsServices,
-                'records'      => $records,
+                'status'              => 'success',
+                'stats'               => $stats,
+                'users'               => $users,
+                'departments'         => $khoaList->values(),
+                'rooms'               => $rooms,
+                'schedules'           => $schedules,
+                'medicines'           => $thuocList->values(),
+                'cls_services'        => $clsServices,
+                'records'             => $records,
+                'khoa_cls_mappings'   => $khoaClsList->values(),
+                'khoa_thuoc_mappings' => $khoaThuocList->values(),
             ], 200);
         } catch (\Throwable $e) {
             return response()->json([
                 'status'  => 'error',
                 'message' => 'Lỗi truy vấn MySQL: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * 1B. THỐNG KÊ CHUYÊN SÂU THEO TUẦN / THÁNG / TOÀN BỘ
+     * (Doanh thu, Chuyên khoa nhiều bệnh nhân & nhiều lịch hẹn nhất, Top thuốc, Top CLS, Bác sĩ)
+     */
+    public function getStatistics(Request $request)
+    {
+        try {
+            $period = trim((string) $request->query('period', 'month')); // 'week' | 'month' | 'all'
+            $refDateStr = trim((string) $request->query('ref_date', ''));
+            $tz = 'Asia/Ho_Chi_Minh';
+
+            try {
+                $refDate = $refDateStr !== '' ? Carbon::parse($refDateStr, $tz) : Carbon::now($tz);
+            } catch (\Throwable $e) {
+                $refDate = Carbon::now($tz);
+            }
+
+            $startDate = null;
+            $endDate   = null;
+            $rangeLabel = 'Toàn bộ thời gian';
+
+            if ($period === 'week') {
+                $startDate  = $refDate->copy()->startOfWeek(Carbon::MONDAY)->format('Y-m-d');
+                $endDate    = $refDate->copy()->endOfWeek(Carbon::SUNDAY)->format('Y-m-d');
+                $rangeLabel = 'Tuần ' . Carbon::parse($startDate)->format('d/m/Y') . ' — ' . Carbon::parse($endDate)->format('d/m/Y');
+            } elseif ($period === 'month') {
+                $startDate  = $refDate->copy()->startOfMonth()->format('Y-m-d');
+                $endDate    = $refDate->copy()->endOfMonth()->format('Y-m-d');
+                $rangeLabel = 'Tháng ' . $refDate->format('m/Y') . ' (' . Carbon::parse($startDate)->format('d/m') . ' — ' . Carbon::parse($endDate)->format('d/m/Y') . ')';
+            } else {
+                $period = 'all';
+            }
+
+            $inRange = function ($dateValue) use ($period, $startDate, $endDate): bool {
+                if ($period === 'all') return true;
+                if (!$dateValue) return false;
+                $d = substr((string) $dateValue, 0, 10);
+                return $d >= $startDate && $d <= $endDate;
+            };
+
+            $khoaList  = $this->safeGetTable('KHOA')->keyBy('ma_khoa');
+            $phongList = $this->safeGetTable('PHONG')->keyBy('ma_phong');
+            $nvList    = $this->safeGetTable('NHAN_VIEN')->keyBy('ma_nhan_vien');
+            $ndList    = $this->safeGetTable('NGUOI_DUNG')->keyBy('ma_nguoi_dung');
+            $llvList   = $this->safeGetTable('LICH_LAM_VIEC')->keyBy('ma_lich_lam');
+            $hsAll     = $this->safeGetTable('HO_SO_KHAM_BENH');
+            $hsById    = $hsAll->keyBy('ma_ho_so_kham');
+            $lhAll     = $this->safeGetTable('LICH_HEN_KHAM');
+            $hdAll     = $this->safeGetTable('HOA_DON_VIEN_PHI');
+            $dtAll     = $this->safeGetTable('DON_THUOC')->keyBy('ma_don_thuoc');
+            $ctdtAll   = $this->safeGetTable('CHI_TIET_DON_THUOC');
+            $thuocById = $this->safeGetTable('DANH_MUC_THUOC')->keyBy('ma_thuoc');
+            $cdClsAll  = $this->safeGetTable('CHI_DINH_CAN_LAM_SANG');
+            $dmClsById = $this->safeGetTable('DANH_MUC_CAN_LAM_SANG')->keyBy('ma_dich_vu_cls');
+            $aiChatAll = $this->safeGetTable('PHIEN_TRO_CHUYEN_AI');
+
+            $deptStats = [];
+            foreach ($khoaList as $maKhoa => $k) {
+                $deptStats[$maKhoa] = [
+                    'ma_khoa'        => $maKhoa,
+                    'ten_khoa'       => $k->ten_khoa ?? $maKhoa,
+                    'so_luot_kham'   => 0,
+                    'benh_nhan_set'  => [],
+                    'so_ca_hoan_tat' => 0,
+                    'so_lich_hen'    => 0,
+                    'lich_hen_tiep'  => 0,
+                    'lich_hen_huy'   => 0,
+                    'doanh_thu'      => 0.0,
+                ];
+            }
+
+            $doctorStats = [];
+            $uniquePatientsInPeriod = [];
+            $tongLuotKham = 0;
+            $soCaHoanTat = 0;
+            $timelineBuckets = [];
+
+            if ($period === 'week' || $period === 'month') {
+                $dayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+                $cursor = Carbon::parse($startDate);
+                $endC   = Carbon::parse($endDate);
+                while ($cursor->lte($endC)) {
+                    $ymd = $cursor->format('Y-m-d');
+                    $lbl = $period === 'week'
+                        ? $dayNames[(int) $cursor->dayOfWeek] . ' (' . $cursor->format('d/m') . ')'
+                        : $cursor->format('d/m');
+                    $timelineBuckets[$ymd] = [
+                        'key'       => $ymd,
+                        'label'     => $lbl,
+                        'doanh_thu' => 0.0,
+                        'luot_kham' => 0,
+                        'lich_hen'  => 0,
+                    ];
+                    $cursor->addDay();
+                }
+            }
+
+            $ensureAllBucket = function (string $dateStr) use (&$timelineBuckets) {
+                $ym = substr($dateStr, 0, 7);
+                if (strlen($ym) !== 7) return null;
+                if (!isset($timelineBuckets[$ym])) {
+                    $parts = explode('-', $ym);
+                    $timelineBuckets[$ym] = [
+                        'key'       => $ym,
+                        'label'     => 'Tháng ' . ($parts[1] ?? '') . '/' . ($parts[0] ?? ''),
+                        'doanh_thu' => 0.0,
+                        'luot_kham' => 0,
+                        'lich_hen'  => 0,
+                    ];
+                }
+                return $ym;
+            };
+
+            // 1. Hồ sơ khám theo kỳ, Khoa và Bác sĩ
+            foreach ($hsAll as $hs) {
+                $recDate = $hs->thoi_gian_tiep_nhan ?? $hs->thoi_gian_hoan_tat ?? null;
+                if (!$inRange($recDate)) continue;
+
+                $tongLuotKham++;
+                if (($hs->trang_thai_hang_doi ?? '') === 'HoanTat') {
+                    $soCaHoanTat++;
+                }
+                if (!empty($hs->ma_benh_nhan)) {
+                    $uniquePatientsInPeriod[(string) $hs->ma_benh_nhan] = true;
+                }
+
+                $ymd = substr((string) $recDate, 0, 10);
+                $bucketKey = $period === 'all' ? $ensureAllBucket($ymd) : $ymd;
+                if ($bucketKey && isset($timelineBuckets[$bucketKey])) {
+                    $timelineBuckets[$bucketKey]['luot_kham']++;
+                }
+
+                $maNv = $hs->ma_nhan_vien ?? null;
+                $nv = $maNv ? $nvList->get($maNv) : null;
+                $maKhoa = $nv->ma_khoa ?? null;
+
+                if ($maKhoa && isset($deptStats[$maKhoa])) {
+                    $deptStats[$maKhoa]['so_luot_kham']++;
+                    if (!empty($hs->ma_benh_nhan)) {
+                        $deptStats[$maKhoa]['benh_nhan_set'][(string) $hs->ma_benh_nhan] = true;
+                    }
+                    if (($hs->trang_thai_hang_doi ?? '') === 'HoanTat') {
+                        $deptStats[$maKhoa]['so_ca_hoan_tat']++;
+                    }
+                }
+
+                if ($maNv) {
+                    if (!isset($doctorStats[$maNv])) {
+                        $nd = ($nv && isset($nv->ma_nguoi_dung)) ? $ndList->get($nv->ma_nguoi_dung) : null;
+                        $k  = $maKhoa ? $khoaList->get($maKhoa) : null;
+                        $doctorStats[$maNv] = [
+                            'ma_nhan_vien' => $maNv,
+                            'ho_ten'       => $nd->ho_ten ?? $maNv,
+                            'ten_khoa'     => $k->ten_khoa ?? '-',
+                            'so_luot_kham' => 0,
+                            'so_hoan_tat'  => 0,
+                        ];
+                    }
+                    $doctorStats[$maNv]['so_luot_kham']++;
+                    if (($hs->trang_thai_hang_doi ?? '') === 'HoanTat') {
+                        $doctorStats[$maNv]['so_hoan_tat']++;
+                    }
+                }
+            }
+
+            // 2. Lịch hẹn khám theo kỳ & Chuyên khoa
+            $tongLichHen = 0;
+            $lhTiepNhan = 0;
+            $lhDaHuy = 0;
+            $lhChoTiepNhan = 0;
+
+            foreach ($lhAll as $lh) {
+                $lhDate = $lh->ngay_hen_kham ?? null;
+                if (!$inRange($lhDate)) continue;
+
+                $tongLichHen++;
+                $st = (string) ($lh->trang_thai_hen ?? 'ChoTiepNhan');
+                if ($st === 'DaTiepNhan') $lhTiepNhan++;
+                elseif ($st === 'DaHuy') $lhDaHuy++;
+                else $lhChoTiepNhan++;
+
+                $ymd = substr((string) $lhDate, 0, 10);
+                $bucketKey = $period === 'all' ? $ensureAllBucket($ymd) : $ymd;
+                if ($bucketKey && isset($timelineBuckets[$bucketKey])) {
+                    $timelineBuckets[$bucketKey]['lich_hen']++;
+                }
+
+                $llv = !empty($lh->ma_lich_lam) ? $llvList->get($lh->ma_lich_lam) : null;
+                $maKhoa = null;
+                if ($llv) {
+                    $p = !empty($llv->ma_phong) ? $phongList->get($llv->ma_phong) : null;
+                    $maKhoa = $p->ma_khoa ?? null;
+                    if (!$maKhoa && !empty($llv->ma_nhan_vien)) {
+                        $nv = $nvList->get($llv->ma_nhan_vien);
+                        $maKhoa = $nv->ma_khoa ?? null;
+                    }
+                }
+
+                if ($maKhoa && isset($deptStats[$maKhoa])) {
+                    $deptStats[$maKhoa]['so_lich_hen']++;
+                    if ($st === 'DaTiepNhan') $deptStats[$maKhoa]['lich_hen_tiep']++;
+                    if ($st === 'DaHuy') $deptStats[$maKhoa]['lich_hen_huy']++;
+                }
+            }
+
+            // 3. Doanh thu viện phí (Đã thu, Chưa thu, BHYT, BN trả, Đợt 1/2, Phương thức)
+            $doanhThuDaThu = 0.0;
+            $doanhThuChuaThu = 0.0;
+            $doanhThuBhyt = 0.0;
+            $doanhThuBenhNhan = 0.0;
+            $doanhThuDot1Cls = 0.0;
+            $doanhThuDot2KhamThuoc = 0.0;
+            $soHoaDonDaThu = 0;
+            $soHoaDonChuaThu = 0;
+            $revenueByMethod = [
+                'ChuyenKhoan_VietQR' => 0.0,
+                'TienMat'            => 0.0,
+                'ViDienTu_VNeID'     => 0.0,
+                'Khac'               => 0.0,
+            ];
+
+            foreach ($hdAll as $hd) {
+                $hs = !empty($hd->ma_ho_so_kham) ? $hsById->get($hd->ma_ho_so_kham) : null;
+                $hdDate = $hd->thoi_gian_thu ?: ($hs->thoi_gian_tiep_nhan ?? null);
+                if (!$inRange($hdDate)) continue;
+
+                $tongGoc  = (float) ($hd->tong_tien_goc ?? 0);
+                $bhytTra  = (float) ($hd->tien_bhyt_chi_tra ?? 0);
+                $bnTra    = (float) ($hd->tien_benh_nhan_tra ?? 0);
+                $stThu    = (string) ($hd->trang_thai_thu ?? 'ChuaThu');
+                $loaiHd   = (string) ($hd->loai_hoa_don ?? '');
+                $pttt     = (string) ($hd->phuong_thuc_thanh_toan ?? 'Khac');
+
+                if ($stThu === 'DaThu' || $stThu === 'DaThanhToan') {
+                    $soHoaDonDaThu++;
+                    $doanhThuDaThu    += $tongGoc;
+                    $doanhThuBhyt     += $bhytTra;
+                    $doanhThuBenhNhan += $bnTra;
+
+                    if (str_starts_with($loaiHd, 'Dot1')) {
+                        $doanhThuDot1Cls += $tongGoc;
+                    } else {
+                        $doanhThuDot2KhamThuoc += $tongGoc;
+                    }
+
+                    if (isset($revenueByMethod[$pttt])) {
+                        $revenueByMethod[$pttt] += $tongGoc;
+                    } else {
+                        $revenueByMethod['Khac'] += $tongGoc;
+                    }
+
+                    $ymd = substr((string) $hdDate, 0, 10);
+                    $bucketKey = $period === 'all' ? $ensureAllBucket($ymd) : $ymd;
+                    if ($bucketKey && isset($timelineBuckets[$bucketKey])) {
+                        $timelineBuckets[$bucketKey]['doanh_thu'] += $tongGoc;
+                    }
+
+                    if ($hs && !empty($hs->ma_nhan_vien)) {
+                        $nv = $nvList->get($hs->ma_nhan_vien);
+                        $maKhoa = $nv->ma_khoa ?? null;
+                        if ($maKhoa && isset($deptStats[$maKhoa])) {
+                            $deptStats[$maKhoa]['doanh_thu'] += $tongGoc;
+                        }
+                    }
+                } else {
+                    $soHoaDonChuaThu++;
+                    $doanhThuChuaThu += $tongGoc;
+                }
+            }
+
+            // 4. Thuốc được sử dụng nhiều nhất
+            $medStats = [];
+            $tongDonThuocSet = [];
+            $tongSoLuongThuoc = 0;
+            $tongGiaTriThuoc = 0.0;
+
+            foreach ($ctdtAll as $ct) {
+                $dt = !empty($ct->ma_don_thuoc) ? $dtAll->get($ct->ma_don_thuoc) : null;
+                $hs = ($dt && !empty($dt->ma_ho_so_kham)) ? $hsById->get($dt->ma_ho_so_kham) : null;
+                $dtDate = ($dt->thoi_gian_ke_don ?? null) ?: ($hs->thoi_gian_tiep_nhan ?? null);
+                if (!$inRange($dtDate)) continue;
+
+                $maThuoc = (string) ($ct->ma_thuoc ?? '');
+                if ($maThuoc === '') continue;
+
+                $qty = (int) ($ct->so_luong ?? 0);
+                $price = (float) ($ct->don_gia_luc_ke ?? 0);
+                $thuocInfo = $thuocById->get($maThuoc);
+                if ($price <= 0 && $thuocInfo) {
+                    $price = (float) ($thuocInfo->don_gia_thuoc ?? 0);
+                }
+                $lineTotal = $qty * $price;
+
+                $tongDonThuocSet[(string) $ct->ma_don_thuoc] = true;
+                $tongSoLuongThuoc += $qty;
+                $tongGiaTriThuoc  += $lineTotal;
+
+                if (!isset($medStats[$maThuoc])) {
+                    $medStats[$maThuoc] = [
+                        'ma_thuoc'      => $maThuoc,
+                        'ten_thuoc'     => $thuocInfo->ten_thuoc ?? $maThuoc,
+                        'hoat_chat'     => $thuocInfo->hoat_chat ?? '-',
+                        'don_vi_tinh'   => $thuocInfo->don_vi_tinh ?? 'Viên',
+                        'ton_kho'       => (int) ($thuocInfo->so_luong_ton_kho ?? 0),
+                        'so_don_ke'     => 0,
+                        'tong_so_luong' => 0,
+                        'tong_gia_tri'  => 0.0,
+                    ];
+                }
+                $medStats[$maThuoc]['so_don_ke']++;
+                $medStats[$maThuoc]['tong_so_luong'] += $qty;
+                $medStats[$maThuoc]['tong_gia_tri']  += $lineTotal;
+            }
+
+            // 5. Dịch vụ Cận lâm sàng được chỉ định nhiều nhất
+            $clsStats = [];
+            $tongLuotCls = 0;
+
+            foreach ($cdClsAll as $cd) {
+                $hs = !empty($cd->ma_ho_so_kham) ? $hsById->get($cd->ma_ho_so_kham) : null;
+                $cdDate = ($cd->thoi_gian_co_ket_qua ?? null) ?: ($hs->thoi_gian_tiep_nhan ?? null);
+                if (!$inRange($cdDate)) continue;
+
+                $maDv = (string) ($cd->ma_dich_vu_cls ?? '');
+                if ($maDv === '') continue;
+
+                $tongLuotCls++;
+                $dm = $dmClsById->get($maDv);
+                $price = (float) ($dm->don_gia_cls ?? 0);
+
+                if (!isset($clsStats[$maDv])) {
+                    $clsStats[$maDv] = [
+                        'ma_dich_vu_cls'  => $maDv,
+                        'ten_dich_vu_cls' => $dm->ten_dich_vu_cls ?? $maDv,
+                        'don_gia'         => $price,
+                        'so_luot'         => 0,
+                        'tong_gia_tri'    => 0.0,
+                    ];
+                }
+                $clsStats[$maDv]['so_luot']++;
+                $clsStats[$maDv]['tong_gia_tri'] += $price;
+            }
+
+            // 6. Phiên tư vấn AI trong kỳ
+            $tongPhienAi = 0;
+            foreach ($aiChatAll as $pc) {
+                if ($inRange($pc->thoi_gian_tao ?? null)) {
+                    $tongPhienAi++;
+                }
+            }
+
+            $departmentsNormalized = array_values(array_map(function ($d) {
+                $d['so_benh_nhan'] = count($d['benh_nhan_set']);
+                unset($d['benh_nhan_set']);
+                return $d;
+            }, $deptStats));
+
+            $topDeptsByPatients = $departmentsNormalized;
+            usort($topDeptsByPatients, function ($a, $b) {
+                if ($b['so_luot_kham'] !== $a['so_luot_kham']) {
+                    return $b['so_luot_kham'] <=> $a['so_luot_kham'];
+                }
+                return $b['so_benh_nhan'] <=> $a['so_benh_nhan'];
+            });
+
+            $topDeptsByBookings = $departmentsNormalized;
+            usort($topDeptsByBookings, function ($a, $b) {
+                if ($b['so_lich_hen'] !== $a['so_lich_hen']) {
+                    return $b['so_lich_hen'] <=> $a['so_lich_hen'];
+                }
+                return $b['so_luot_kham'] <=> $a['so_luot_kham'];
+            });
+
+            $topMedicines = array_values($medStats);
+            usort($topMedicines, function ($a, $b) {
+                if ($b['tong_so_luong'] !== $a['tong_so_luong']) {
+                    return $b['tong_so_luong'] <=> $a['tong_so_luong'];
+                }
+                return $b['so_don_ke'] <=> $a['so_don_ke'];
+            });
+
+            $topClsServices = array_values($clsStats);
+            usort($topClsServices, fn($a, $b) => $b['so_luot'] <=> $a['so_luot']);
+
+            $topDoctors = array_values($doctorStats);
+            usort($topDoctors, fn($a, $b) => $b['so_luot_kham'] <=> $a['so_luot_kham']);
+
+            ksort($timelineBuckets);
+
+            return response()->json([
+                'status' => 'success',
+                'range'  => [
+                    'period'     => $period,
+                    'ref_date'   => $refDate->format('Y-m-d'),
+                    'start_date' => $startDate,
+                    'end_date'   => $endDate,
+                    'label'      => $rangeLabel,
+                ],
+                'kpi' => [
+                    'tong_doanh_thu_da_thu'     => $doanhThuDaThu,
+                    'doanh_thu_chua_thu'        => $doanhThuChuaThu,
+                    'doanh_thu_bhyt'            => $doanhThuBhyt,
+                    'doanh_thu_benh_nhan'       => $doanhThuBenhNhan,
+                    'doanh_thu_dot1_cls'        => $doanhThuDot1Cls,
+                    'doanh_thu_dot2_kham_thuoc' => $doanhThuDot2KhamThuoc,
+                    'so_hoa_don_da_thu'         => $soHoaDonDaThu,
+                    'so_hoa_don_chua_thu'       => $soHoaDonChuaThu,
+                    'tong_luot_kham'            => $tongLuotKham,
+                    'so_benh_nhan_duy_nhat'     => count($uniquePatientsInPeriod),
+                    'so_ca_hoan_tat'            => $soCaHoanTat,
+                    'tong_lich_hen'             => $tongLichHen,
+                    'lich_hen_da_tiep_nhan'     => $lhTiepNhan,
+                    'lich_hen_da_huy'           => $lhDaHuy,
+                    'lich_hen_cho_tiep_nhan'    => $lhChoTiepNhan,
+                    'tong_don_thuoc'            => count($tongDonThuocSet),
+                    'tong_so_luong_thuoc'       => $tongSoLuongThuoc,
+                    'tong_gia_tri_thuoc'        => $tongGiaTriThuoc,
+                    'tong_luot_cls'             => $tongLuotCls,
+                    'tong_phien_ai'             => $tongPhienAi,
+                ],
+                'revenue_by_method'        => $revenueByMethod,
+                'timeline'                 => array_values($timelineBuckets),
+                'top_departments_patients' => $topDeptsByPatients,
+                'top_departments_bookings' => $topDeptsByBookings,
+                'top_medicines'            => $topMedicines,
+                'top_cls_services'         => $topClsServices,
+                'top_doctors'              => array_slice($topDoctors, 0, 10),
+                'highlights' => [
+                    'top_patient_dept' => ($topDeptsByPatients[0]['so_luot_kham'] ?? 0) > 0 ? $topDeptsByPatients[0] : null,
+                    'top_booking_dept' => ($topDeptsByBookings[0]['so_lich_hen'] ?? 0) > 0 ? $topDeptsByBookings[0] : null,
+                    'top_medicine'     => $topMedicines[0] ?? null,
+                    'top_cls'          => $topClsServices[0] ?? null,
+                ],
+            ], 200);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Lỗi tổng hợp thống kê MySQL: ' . $e->getMessage(),
             ], 500);
         }
     }
@@ -513,6 +959,12 @@ class AdminApiController extends Controller
     {
         $maKhoa = trim((string) $id);
         DB::statement("SET FOREIGN_KEY_CHECKS = 0");
+        if (Schema::hasTable('KHOA_DICH_VU_CLS')) {
+            DB::table('KHOA_DICH_VU_CLS')->where('ma_khoa', $maKhoa)->delete();
+        }
+        if (Schema::hasTable('KHOA_THUOC')) {
+            DB::table('KHOA_THUOC')->where('ma_khoa', $maKhoa)->delete();
+        }
         DB::table('KHOA')->where('ma_khoa', $maKhoa)->delete();
         DB::statement("SET FOREIGN_KEY_CHECKS = 1");
         return response()->json([
@@ -593,6 +1045,9 @@ class AdminApiController extends Controller
     {
         $maThuoc = trim((string) $id);
         DB::statement("SET FOREIGN_KEY_CHECKS = 0");
+        if (Schema::hasTable('KHOA_THUOC')) {
+            DB::table('KHOA_THUOC')->where('ma_thuoc', $maThuoc)->delete();
+        }
         DB::table('DANH_MUC_THUOC')->where('ma_thuoc', $maThuoc)->delete();
         DB::statement("SET FOREIGN_KEY_CHECKS = 1");
         return response()->json([
@@ -632,6 +1087,9 @@ class AdminApiController extends Controller
     {
         $maDv = trim((string) $id);
         DB::statement("SET FOREIGN_KEY_CHECKS = 0");
+        if (Schema::hasTable('KHOA_DICH_VU_CLS')) {
+            DB::table('KHOA_DICH_VU_CLS')->where('ma_dich_vu_cls', $maDv)->delete();
+        }
         DB::table('DANH_MUC_CAN_LAM_SANG')->where('ma_dich_vu_cls', $maDv)->delete();
         DB::statement("SET FOREIGN_KEY_CHECKS = 1");
         return response()->json([
@@ -1166,6 +1624,174 @@ class AdminApiController extends Controller
         DB::table('LICH_LAM_VIEC')->where('ma_lich_lam', $maLichLam)->delete();
         DB::statement("SET FOREIGN_KEY_CHECKS = 1");
         return response()->json(['status' => 'success', 'message' => 'Đã xóa ca trực #' . $maLichLam . ' khỏi MySQL!']);
+    }
+
+    /**
+     * 6. PHÂN QUYỀN DỊCH VỤ CLS & THUỐC THEO CHUYÊN KHOA (KHOA_DICH_VU_CLS & KHOA_THUOC)
+     */
+    public function getDepartmentCatalogMapping()
+    {
+        try {
+            $departments = DB::table('KHOA')->orderBy('ma_khoa', 'asc')->get();
+
+            $clsServices = DB::table('DANH_MUC_CAN_LAM_SANG as dm')
+                ->leftJoin('PHONG as p', 'dm.ma_phong', '=', 'p.ma_phong')
+                ->orderBy('dm.ma_dich_vu_cls', 'asc')
+                ->select('dm.*', 'p.so_phong', 'p.ten_phong')
+                ->get();
+
+            $medicines = DB::table('DANH_MUC_THUOC')
+                ->orderBy('ma_thuoc', 'asc')
+                ->get();
+
+            $khoaClsMappings = Schema::hasTable('KHOA_DICH_VU_CLS')
+                ? DB::table('KHOA_DICH_VU_CLS')->get()
+                : collect([]);
+
+            $khoaThuocMappings = Schema::hasTable('KHOA_THUOC')
+                ? DB::table('KHOA_THUOC')->get()
+                : collect([]);
+
+            return response()->json([
+                'status'              => 'success',
+                'departments'         => $departments,
+                'cls_services'        => $clsServices,
+                'medicines'           => $medicines,
+                'khoa_cls_mappings'   => $khoaClsMappings,
+                'khoa_thuoc_mappings' => $khoaThuocMappings,
+            ], 200);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Lỗi tải dữ liệu phân quyền Khoa - CLS & Thuốc: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
+    public function saveDepartmentClsMapping(Request $request)
+    {
+        $maKhoa = trim((string) $request->ma_khoa);
+        $clsIds = is_array($request->cls_ids) ? $request->cls_ids : [];
+
+        if ($maKhoa === '' || !DB::table('KHOA')->where('ma_khoa', $maKhoa)->exists()) {
+            return response()->json(['status' => 'error', 'message' => 'Chuyên khoa không tồn tại!'], 404);
+        }
+
+        if (!Schema::hasTable('KHOA_DICH_VU_CLS')) {
+            return response()->json(['status' => 'error', 'message' => 'Bảng KHOA_DICH_VU_CLS chưa được khởi tạo trong MySQL!'], 400);
+        }
+
+        $cleanIds = array_values(array_unique(array_filter(array_map(
+            fn($id) => trim((string) $id),
+            $clsIds
+        ))));
+
+        DB::beginTransaction();
+        try {
+            $existingIds = DB::table('KHOA_DICH_VU_CLS')
+                ->where('ma_khoa', $maKhoa)
+                ->pluck('ma_dich_vu_cls')
+                ->all();
+
+            $toDelete = array_values(array_diff($existingIds, $cleanIds));
+            $toInsert = array_values(array_diff($cleanIds, $existingIds));
+
+            if (!empty($toDelete)) {
+                DB::table('KHOA_DICH_VU_CLS')
+                    ->where('ma_khoa', $maKhoa)
+                    ->whereIn('ma_dich_vu_cls', $toDelete)
+                    ->delete();
+            }
+
+            if (!empty($toInsert)) {
+                $nextSeq = $this->getMaxNumericSuffix('KHOA_DICH_VU_CLS', 'ma_khoa_cls');
+                $rows = [];
+                foreach ($toInsert as $dvId) {
+                    $nextSeq++;
+                    $rows[] = $this->filterValidColumns('KHOA_DICH_VU_CLS', [
+                        'ma_khoa_cls'    => 'KCLS' . str_pad((string) $nextSeq, 3, '0', STR_PAD_LEFT),
+                        'ma_khoa'        => $maKhoa,
+                        'ma_dich_vu_cls' => $dvId,
+                    ]);
+                }
+                DB::table('KHOA_DICH_VU_CLS')->insert($rows);
+            }
+
+            DB::commit();
+
+            $tenKhoa = DB::table('KHOA')->where('ma_khoa', $maKhoa)->value('ten_khoa') ?: $maKhoa;
+            return response()->json([
+                'status'  => 'success',
+                'total'   => count($cleanIds),
+                'message' => 'Đã cập nhật ' . count($cleanIds) . ' dịch vụ Cận lâm sàng cho ' . $tenKhoa . ' vào MySQL!'
+            ]);
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return response()->json(['status' => 'error', 'message' => 'Lỗi lưu phân quyền CLS: ' . $e->getMessage()], 400);
+        }
+    }
+
+    public function saveDepartmentMedicineMapping(Request $request)
+    {
+        $maKhoa = trim((string) $request->ma_khoa);
+        $medicineIds = is_array($request->medicine_ids) ? $request->medicine_ids : [];
+
+        if ($maKhoa === '' || !DB::table('KHOA')->where('ma_khoa', $maKhoa)->exists()) {
+            return response()->json(['status' => 'error', 'message' => 'Chuyên khoa không tồn tại!'], 404);
+        }
+
+        if (!Schema::hasTable('KHOA_THUOC')) {
+            return response()->json(['status' => 'error', 'message' => 'Bảng KHOA_THUOC chưa được khởi tạo trong MySQL!'], 400);
+        }
+
+        $cleanIds = array_values(array_unique(array_filter(array_map(
+            fn($id) => trim((string) $id),
+            $medicineIds
+        ))));
+
+        DB::beginTransaction();
+        try {
+            $existingIds = DB::table('KHOA_THUOC')
+                ->where('ma_khoa', $maKhoa)
+                ->pluck('ma_thuoc')
+                ->all();
+
+            $toDelete = array_values(array_diff($existingIds, $cleanIds));
+            $toInsert = array_values(array_diff($cleanIds, $existingIds));
+
+            if (!empty($toDelete)) {
+                DB::table('KHOA_THUOC')
+                    ->where('ma_khoa', $maKhoa)
+                    ->whereIn('ma_thuoc', $toDelete)
+                    ->delete();
+            }
+
+            if (!empty($toInsert)) {
+                $nextSeq = $this->getMaxNumericSuffix('KHOA_THUOC', 'ma_khoa_thuoc');
+                $rows = [];
+                foreach ($toInsert as $medId) {
+                    $nextSeq++;
+                    $rows[] = $this->filterValidColumns('KHOA_THUOC', [
+                        'ma_khoa_thuoc' => 'KTH' . str_pad((string) $nextSeq, 3, '0', STR_PAD_LEFT),
+                        'ma_khoa'       => $maKhoa,
+                        'ma_thuoc'      => $medId,
+                    ]);
+                }
+                DB::table('KHOA_THUOC')->insert($rows);
+            }
+
+            DB::commit();
+
+            $tenKhoa = DB::table('KHOA')->where('ma_khoa', $maKhoa)->value('ten_khoa') ?: $maKhoa;
+            return response()->json([
+                'status'  => 'success',
+                'total'   => count($cleanIds),
+                'message' => 'Đã cập nhật ' . count($cleanIds) . ' loại thuốc được phép kê cho ' . $tenKhoa . ' vào MySQL!'
+            ]);
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return response()->json(['status' => 'error', 'message' => 'Lỗi lưu phân quyền Thuốc: ' . $e->getMessage()], 400);
+        }
     }
 
     /**

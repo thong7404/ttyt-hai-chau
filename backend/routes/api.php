@@ -32,6 +32,8 @@ Route::controller(AuthApiController::class)->group(function () {
 // 2. Nhóm Route Trang Quản Trị Viên (Admin)
 $adminRoutes = function () {
     Route::get('/overview-data', 'getOverviewData');
+    Route::get('/statistics', 'getStatistics');
+
     Route::post('/save-user', 'saveUser');
     Route::post('/toggle-user-status', 'toggleUserStatus');
     Route::delete('/delete-user/{id}', 'deleteUser');
@@ -47,6 +49,11 @@ $adminRoutes = function () {
 
     Route::post('/save-cls-service', 'saveClsService');
     Route::delete('/delete-cls-service/{id}', 'deleteClsService');
+
+    // Phân quyền dịch vụ CLS & Thuốc theo chuyên khoa (KHOA_DICH_VU_CLS, KHOA_THUOC)
+    Route::get('/department-catalog-mapping', 'getDepartmentCatalogMapping');
+    Route::post('/department-cls/save', 'saveDepartmentClsMapping');
+    Route::post('/department-medicines/save', 'saveDepartmentMedicineMapping');
 
     // Phân công lịch làm việc 3 ca (Bảng Ma Trận Admin)
     Route::post('/toggle-single-shift', 'toggleSingleShift');
@@ -71,6 +78,8 @@ $doctorRoutes = function () {
     Route::post('/order-cls', 'orderClsServices');
     Route::post('/complete-exam', 'completeExamination');
     Route::get('/patient-history/{maBenhNhan}', 'getPatientHistory');
+    Route::post('/ai-consult/save', 'saveAiConsultHistory');
+    Route::get('/ai-consult/history', 'getAiConsultHistory');
 };
 
 // 5. Nhóm Route Phân hệ Kế Toán - Thu Ngân Viện Phí (Accountant)

@@ -77,12 +77,70 @@ class AuthApiController extends Controller
     }
 
     /**
-     * 1. GỬI MÃ OTP XÁC THỰC VỀ GMAIL (Chưa tạo tài khoản trong NGUOI_DUNG & BENH_NHAN)
+     * Kiểm tra tài khoản có phải là vỏ tài khoản vãng lai tạo tại quầy (chưa kích hoạt web) hay không
+     */
+    private function isWalkInPlaceholderUser($user): bool
+    {
+        if (!$user) return false;
+        if (($user->vai_tro ?? '') !== 'BenhNhan') return false;
+
+        $email = strtolower(trim((string) ($user->email ?? '')));
+        $status = (string) ($user->trang_thai ?? '');
+
+        if ($status === 'ChuaKichHoat') return true;
+        if ($email === '' || str_ends_with($email, '@chuakichhoat.local')) return true;
+        if (preg_match('/^bn_nd\d+@ttythaichau\.vn$/i', $email)) return true;
+
+        return false;
+    }
+
+    /**
+     * Tìm vỏ tài khoản vãng lai tương ứng theo VNeID -> Số thẻ BHYT -> Số điện thoại
+     */
+    private function findWalkInPlaceholderUser(?string $vneid, ?string $soDienThoai, ?string $soTheBhyt)
+    {
+        if ($vneid) {
+            $u = DB::table('NGUOI_DUNG')->where('vneid', $vneid)->first();
+            if ($this->isWalkInPlaceholderUser($u)) {
+                return $u;
+            }
+        }
+
+        if ($soTheBhyt) {
+            $bn = DB::table('BENH_NHAN')->where('so_the_bhyt', strtoupper($soTheBhyt))->first();
+            if ($bn && $bn->ma_nguoi_dung) {
+                $u = DB::table('NGUOI_DUNG')->where('ma_nguoi_dung', $bn->ma_nguoi_dung)->first();
+                if ($this->isWalkInPlaceholderUser($u)) {
+                    return $u;
+                }
+            }
+        }
+
+        if ($soDienThoai) {
+            $candidates = DB::table('NGUOI_DUNG')
+                ->where('so_dien_thoai', $soDienThoai)
+                ->where('vai_tro', 'BenhNhan')
+                ->get();
+            foreach ($candidates as $u) {
+                if ($this->isWalkInPlaceholderUser($u)) {
+                    return $u;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 1. GỬI MÃ OTP XÁC THỰC VỀ GMAIL
+     * Nếu phát hiện VNeID / BHYT / SĐT trùng vỏ tài khoản khám trực tiếp tại quầy -> cho phép xác thực OTP để kích hoạt & gộp bệnh án cũ
      */
     public function sendRegisterOtp(Request $request)
     {
-        $email = strtolower(trim((string) $request->email));
-        $vneid = trim((string) $request->vneid);
+        $email       = strtolower(trim((string) $request->email));
+        $vneid       = trim((string) $request->vneid);
+        $soDienThoai = trim((string) $request->so_dien_thoai);
+        $soTheBhyt   = $request->filled('so_the_bhyt') ? strtoupper(trim((string) $request->so_the_bhyt)) : '';
 
         if (!$email) {
             return response()->json(['status' => 'error', 'message' => 'Vui lòng nhập địa chỉ Gmail hợp lệ!'], 400);
@@ -95,12 +153,21 @@ class AuthApiController extends Controller
             ], 400);
         }
 
-        if ($vneid !== '' && DB::table('NGUOI_DUNG')->where('vneid', $vneid)->exists()) {
-            return response()->json([
-                'status'  => 'error',
-                'message' => 'Số CCCD / VNeID này đã được đăng ký tài khoản trên hệ thống!'
-            ], 400);
+        if ($vneid !== '') {
+            $userByVneid = DB::table('NGUOI_DUNG')->where('vneid', $vneid)->first();
+            if ($userByVneid && !$this->isWalkInPlaceholderUser($userByVneid)) {
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => 'Số CCCD / VNeID này đã được đăng ký tài khoản trên hệ thống!'
+                ], 400);
+            }
         }
+
+        $walkInUser = $this->findWalkInPlaceholderUser(
+            $vneid !== '' ? $vneid : null,
+            $soDienThoai !== '' ? $soDienThoai : null,
+            $soTheBhyt !== '' ? $soTheBhyt : null
+        );
 
         $otpCode = (string) random_int(100000, 999999);
         $now = Carbon::now('Asia/Ho_Chi_Minh');
@@ -127,26 +194,31 @@ class AuthApiController extends Controller
         $pendingFile = storage_path('app/pending_registrations.json');
         $pendingData = file_exists($pendingFile) ? (json_decode(file_get_contents($pendingFile), true) ?: []) : [];
         $pendingData[$email] = [
-            'ho_ten'        => strtoupper(trim((string) $request->ho_ten)),
-            'gioi_tinh'     => $request->gioi_tinh ?: 'Nam',
-            'email'         => $email,
-            'so_dien_thoai' => trim((string) $request->so_dien_thoai),
-            'ngay_sinh'     => $request->ngay_sinh ?: '2000-01-01',
-            'vneid'         => $vneid ?: null,
-            'so_the_bhyt'   => $request->filled('so_the_bhyt') ? strtoupper(trim((string) $request->so_the_bhyt)) : null,
-            'dia_chi'       => trim((string) $request->dia_chi),
-            'mat_khau'      => $request->mat_khau ?: '123456',
-            'ma_otp'        => $otpCode,
-            'expired_at'    => $expiredAt->timestamp
+            'ho_ten'               => mb_strtoupper(trim((string) $request->ho_ten), 'UTF-8'),
+            'gioi_tinh'            => $request->gioi_tinh ?: 'Nam',
+            'email'                => $email,
+            'so_dien_thoai'        => $soDienThoai,
+            'ngay_sinh'            => $request->ngay_sinh ?: '2000-01-01',
+            'vneid'                => $vneid !== '' ? $vneid : null,
+            'so_the_bhyt'          => $soTheBhyt !== '' ? $soTheBhyt : null,
+            'dia_chi'              => trim((string) $request->dia_chi),
+            'mat_khau'             => $request->mat_khau ?: '123456',
+            'linked_ma_nguoi_dung' => $walkInUser ? $walkInUser->ma_nguoi_dung : null,
+            'ma_otp'               => $otpCode,
+            'expired_at'           => $expiredAt->timestamp
         ];
         file_put_contents($pendingFile, json_encode($pendingData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
         $mailSent = false;
         try {
+            $mergeHint = $walkInUser
+                ? "\nHệ thống đã tìm thấy hồ sơ khám trực tiếp trước đó của bạn và sẽ tự động đồng bộ toàn bộ bệnh án cũ sau khi bạn nhập mã OTP."
+                : "";
+
             Mail::raw(
                 "Xin chào {$pendingData[$email]['ho_ten']},\n\n" .
                 "Mã xác thực OTP đăng ký tài khoản tại Trung tâm Y tế Phường Hải Châu của bạn là: {$otpCode}\n" .
-                "Mã có hiệu lực trong vòng 5 phút.\n\n" .
+                "Mã có hiệu lực trong vòng 5 phút.{$mergeHint}\n\n" .
                 "Trân trọng,\nTTYT Phường Hải Châu - TP. Đà Nẵng.",
                 function ($message) use ($email) {
                     $message->to($email)->subject('Mã xác thực OTP đăng ký tài khoản - TTYT Phường Hải Châu');
@@ -157,17 +229,22 @@ class AuthApiController extends Controller
             $mailSent = false;
         }
 
+        $mergeNotice = $walkInUser
+            ? ' Đã tìm thấy hồ sơ khám trực tiếp trước đó — sau khi nhập OTP toàn bộ bệnh án cũ sẽ tự động hiện trong tài khoản của bạn!'
+            : '';
+
         return response()->json([
-            'status'   => 'success',
-            'demo_otp' => $otpCode,
-            'message'  => $mailSent
+            'status'          => 'success',
+            'demo_otp'        => $otpCode,
+            'has_walkin_data' => (bool) $walkInUser,
+            'message'         => ($mailSent
                 ? "Đã gửi mã xác thực 6 số về hộp thư Gmail ({$email})!"
-                : "Đã tạo mã xác thực 6 số cho Gmail ({$email}) (Mã OTP trong MySQL: {$otpCode})!"
+                : "Đã tạo mã xác thực 6 số cho Gmail ({$email}) (Mã OTP trong MySQL: {$otpCode})!") . $mergeNotice
         ]);
     }
 
     /**
-     * 2. XÁC NHẬN MÃ OTP & CHÍNH THỨC TẠO TÀI KHOẢN VÀO BẢNG NGUOI_DUNG & BENH_NHAN
+     * 2. XÁC NHẬN MÃ OTP & TẠO MỚI HOẶC KÍCH HOẠT GỘP VỎ TÀI KHOẢN KHÁM TRỰC TIẾP
      */
     public function verifyOtpAndRegister(Request $request)
     {
@@ -179,6 +256,13 @@ class AuthApiController extends Controller
             return response()->json([
                 'status'  => 'error',
                 'message' => 'Vui lòng nhập đầy đủ mã OTP gồm 6 chữ số!'
+            ], 400);
+        }
+
+        if (DB::table('NGUOI_DUNG')->where('email', $email)->exists()) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Địa chỉ Gmail này đã được kích hoạt trên hệ thống!'
             ], 400);
         }
 
@@ -200,7 +284,7 @@ class AuthApiController extends Controller
             ], 400);
         }
 
-        $hoTen        = strtoupper(trim((string) ($request->ho_ten ?: ($cachedUser['ho_ten'] ?? ''))));
+        $hoTen        = mb_strtoupper(trim((string) ($request->ho_ten ?: ($cachedUser['ho_ten'] ?? ''))), 'UTF-8');
         $gioiTinh     = $request->gioi_tinh ?: ($cachedUser['gioi_tinh'] ?? 'Nam');
         $soDienThoai  = trim((string) ($request->so_dien_thoai ?: ($cachedUser['so_dien_thoai'] ?? '')));
         $ngaySinh     = $request->ngay_sinh ?: ($cachedUser['ngay_sinh'] ?? '2000-01-01');
@@ -211,32 +295,100 @@ class AuthApiController extends Controller
 
         DB::beginTransaction();
         try {
-            $maNguoiDung = $this->generateNextCode('NGUOI_DUNG', 'ma_nguoi_dung', 'ND', 3);
-            $maBenhNhan  = $this->generateDateBasedCode('BENH_NHAN', 'ma_benh_nhan', 'BN');
+            // Kiểm tra xem có vỏ tài khoản vãng lai cần kích hoạt & gộp bệnh án cũ không
+            $walkInUser = null;
+            if (!empty($cachedUser['linked_ma_nguoi_dung'])) {
+                $candidate = DB::table('NGUOI_DUNG')
+                    ->where('ma_nguoi_dung', $cachedUser['linked_ma_nguoi_dung'])
+                    ->first();
+                if ($this->isWalkInPlaceholderUser($candidate)) {
+                    $walkInUser = $candidate;
+                }
+            }
+            if (!$walkInUser) {
+                $walkInUser = $this->findWalkInPlaceholderUser($vneid, $soDienThoai ?: null, $soTheBhyt);
+            }
 
-            DB::table('NGUOI_DUNG')->insert($this->filterValidColumns('NGUOI_DUNG', [
-                'ma_nguoi_dung' => $maNguoiDung,
-                'vneid'         => $vneid,
-                'ho_ten'        => $hoTen,
-                'email'         => $email,
-                'so_dien_thoai' => $soDienThoai,
-                'mat_khau'      => Hash::make($matKhauPlain),
-                'vai_tro'       => 'BenhNhan',
-                'trang_thai'    => 'HoatDong',
-                'ngay_tao'      => Carbon::now('Asia/Ho_Chi_Minh')
-            ]));
+            $mergedWalkIn = false;
+            $oldRecordCount = 0;
 
-            DB::table('BENH_NHAN')->insert($this->filterValidColumns('BENH_NHAN', [
-                'ma_benh_nhan'            => $maBenhNhan,
-                'ma_nguoi_dung'           => $maNguoiDung,
-                'ngay_sinh'               => $ngaySinh,
-                'gioi_tinh'               => $gioiTinh,
-                'dia_chi'                 => $diaChi,
-                'so_the_bhyt'             => $soTheBhyt ? strtoupper($soTheBhyt) : null,
-                'han_the_bhyt'            => $soTheBhyt ? '2027-12-31' : null,
-                'noi_dang_ky_bhyt'        => 'TTYT Phường Hải Châu',
-                'tien_su_di_ung_benh_nen' => 'Không có'
-            ]));
+            if ($walkInUser) {
+                // GỘP & KÍCH HOẠT CHÍNH VỎ TÀI KHOẢN CŨ -> GIỮ NGUYÊN MÃ BN & TOÀN BỘ BỆNH ÁN ĐÃ KHÁM
+                $maNguoiDung = $walkInUser->ma_nguoi_dung;
+                $mergedWalkIn = true;
+
+                DB::table('NGUOI_DUNG')
+                    ->where('ma_nguoi_dung', $maNguoiDung)
+                    ->update($this->filterValidColumns('NGUOI_DUNG', [
+                        'vneid'         => $vneid ?: $walkInUser->vneid,
+                        'ho_ten'        => $hoTen ?: $walkInUser->ho_ten,
+                        'email'         => $email,
+                        'so_dien_thoai' => $soDienThoai !== '' ? $soDienThoai : $walkInUser->so_dien_thoai,
+                        'mat_khau'      => Hash::make($matKhauPlain),
+                        'vai_tro'       => 'BenhNhan',
+                        'trang_thai'    => 'HoatDong'
+                    ]));
+
+                $existingBn = DB::table('BENH_NHAN')->where('ma_nguoi_dung', $maNguoiDung)->first();
+                if ($existingBn) {
+                    $maBenhNhan = $existingBn->ma_benh_nhan;
+                    DB::table('BENH_NHAN')
+                        ->where('ma_benh_nhan', $maBenhNhan)
+                        ->update($this->filterValidColumns('BENH_NHAN', [
+                            'ngay_sinh'        => $ngaySinh ?: ($existingBn->ngay_sinh ?: '2000-01-01'),
+                            'gioi_tinh'        => $gioiTinh ?: ($existingBn->gioi_tinh ?: 'Nam'),
+                            'dia_chi'          => $diaChi !== '' ? $diaChi : ($existingBn->dia_chi ?? ''),
+                            'so_the_bhyt'      => $soTheBhyt ? strtoupper($soTheBhyt) : $existingBn->so_the_bhyt,
+                            'han_the_bhyt'     => $existingBn->han_the_bhyt ?: ($soTheBhyt ? '2027-12-31' : null),
+                            'noi_dang_ky_bhyt' => $existingBn->noi_dang_ky_bhyt ?: 'TTYT Phường Hải Châu'
+                        ]));
+                } else {
+                    $maBenhNhan = $this->generateDateBasedCode('BENH_NHAN', 'ma_benh_nhan', 'BN');
+                    DB::table('BENH_NHAN')->insert($this->filterValidColumns('BENH_NHAN', [
+                        'ma_benh_nhan'            => $maBenhNhan,
+                        'ma_nguoi_dung'           => $maNguoiDung,
+                        'ngay_sinh'               => $ngaySinh,
+                        'gioi_tinh'               => $gioiTinh,
+                        'dia_chi'                 => $diaChi,
+                        'so_the_bhyt'             => $soTheBhyt ? strtoupper($soTheBhyt) : null,
+                        'han_the_bhyt'            => $soTheBhyt ? '2027-12-31' : null,
+                        'noi_dang_ky_bhyt'        => 'TTYT Phường Hải Châu',
+                        'tien_su_di_ung_benh_nen' => 'Không có'
+                    ]));
+                }
+
+                $oldRecordCount = DB::table('HO_SO_KHAM_BENH')
+                    ->where('ma_benh_nhan', $maBenhNhan)
+                    ->count();
+            } else {
+                // TẠO MỚI HOÀN TOÀN NẾU CHƯA TỪNG KHÁM TRỰC TIẾP
+                $maNguoiDung = $this->generateNextCode('NGUOI_DUNG', 'ma_nguoi_dung', 'ND', 3);
+                $maBenhNhan  = $this->generateDateBasedCode('BENH_NHAN', 'ma_benh_nhan', 'BN');
+
+                DB::table('NGUOI_DUNG')->insert($this->filterValidColumns('NGUOI_DUNG', [
+                    'ma_nguoi_dung' => $maNguoiDung,
+                    'vneid'         => $vneid,
+                    'ho_ten'        => $hoTen,
+                    'email'         => $email,
+                    'so_dien_thoai' => $soDienThoai,
+                    'mat_khau'      => Hash::make($matKhauPlain),
+                    'vai_tro'       => 'BenhNhan',
+                    'trang_thai'    => 'HoatDong',
+                    'ngay_tao'      => Carbon::now('Asia/Ho_Chi_Minh')
+                ]));
+
+                DB::table('BENH_NHAN')->insert($this->filterValidColumns('BENH_NHAN', [
+                    'ma_benh_nhan'            => $maBenhNhan,
+                    'ma_nguoi_dung'           => $maNguoiDung,
+                    'ngay_sinh'               => $ngaySinh,
+                    'gioi_tinh'               => $gioiTinh,
+                    'dia_chi'                 => $diaChi,
+                    'so_the_bhyt'             => $soTheBhyt ? strtoupper($soTheBhyt) : null,
+                    'han_the_bhyt'            => $soTheBhyt ? '2027-12-31' : null,
+                    'noi_dang_ky_bhyt'        => 'TTYT Phường Hải Châu',
+                    'tien_su_di_ung_benh_nen' => 'Không có'
+                ]));
+            }
 
             if ($otpRecord) {
                 DB::table('MA_XAC_THUC_OTP')
@@ -254,19 +406,16 @@ class AuthApiController extends Controller
 
             DB::commit();
 
+            $successMessage = $mergedWalkIn
+                ? "Xác thực OTP thành công! Tài khoản đã kích hoạt và tự động đồng bộ hồ sơ khám trực tiếp trước đó (#{$maBenhNhan} • {$oldRecordCount} bệnh án)."
+                : 'Xác thực OTP và kích hoạt tài khoản thành công!';
+
             return response()->json([
-                'status'  => 'success',
-                'message' => 'Xác thực OTP và kích hoạt tài khoản thành công!',
-                'user'    => [
-                    'ma_nguoi_dung' => $maNguoiDung,
-                    'ma_benh_nhan'  => $maBenhNhan,
-                    'vneid'         => $vneid,
-                    'ho_ten'        => $hoTen,
-                    'email'         => $email,
-                    'so_dien_thoai' => $soDienThoai,
-                    'vai_tro'       => 'BenhNhan',
-                    'trang_thai'    => 'HoatDong'
-                ]
+                'status'           => 'success',
+                'merged_walkin'    => $mergedWalkIn,
+                'old_record_count' => $oldRecordCount,
+                'message'          => $successMessage,
+                'user'             => $this->buildUserSessionObject($maNguoiDung)
             ]);
         } catch (\Throwable $e) {
             DB::rollBack();
@@ -303,6 +452,13 @@ class AuthApiController extends Controller
                 'status'  => 'error',
                 'message' => 'Không tìm thấy tài khoản với thông tin đăng nhập này trong MySQL!'
             ], 401);
+        }
+
+        if ($this->isWalkInPlaceholderUser($user)) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Hồ sơ của bạn được tạo khi khám trực tiếp tại quầy và chưa kích hoạt tài khoản web. Vui lòng chọn tab Đăng ký, nhập đúng VNeID/SĐT và Gmail để kích hoạt và xem lại toàn bộ bệnh án cũ!'
+            ], 403);
         }
 
         $isDefaultSeedHash = ($user->mat_khau === '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi');
@@ -466,7 +622,7 @@ class AuthApiController extends Controller
                 $maBenhNhan = $bn->ma_benh_nhan;
             }
 
-            // 1. Xác định Mã Khoa (ưu tiên ma_khoa gửi lên, sau đó dò trong bảng KHOA hoặc theo từ khóa 12 khoa)
+            // 1. Xác định Mã Khoa
             $maKhoa = $request->filled('ma_khoa') ? trim((string) $request->ma_khoa) : '';
             if ($maKhoa === '') {
                 $tenKhoaInput = trim((string) ($request->chuyen_khoa ?: $request->ten_khoa ?: 'Khoa Nội'));
@@ -512,7 +668,6 @@ class AuthApiController extends Controller
             $ngayHen = $request->ngay_hen_kham ?: Carbon::now('Asia/Ho_Chi_Minh')->format('Y-m-d');
             $khungGio = $request->khung_gio_hen ?: 'Ca Sáng (07:00 - 11:30)';
 
-            // Chuẩn hóa 3 ca: Sang (07:00-11:30), Chieu (13:00-16:30), Dem (16:30-07:00)
             $caTruc = 'Sang';
             if (stripos($khungGio, 'Đêm') !== false || stripos($khungGio, 'Tối') !== false) {
                 $caTruc = 'Dem';
@@ -601,7 +756,6 @@ class AuthApiController extends Controller
             $isNightShift = (stripos($khungGio, 'Đêm') !== false) || preg_match('/-\s*07:00/', $khungGio);
 
             if ($isNightShift) {
-                // Ca Đêm (16:30 hôm nay - 07:00 sáng hôm sau) chỉ hết hạn sau 07:00 ngày kế tiếp
                 $nextDay = Carbon::parse($ngayHen)->addDay()->format('Y-m-d');
                 $isExpired = ($todayStr > $nextDay) || ($todayStr === $nextDay && $currentTimeStr > '07:00');
             } else {

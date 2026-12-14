@@ -63,7 +63,7 @@
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
                     MySQL Trực Tuyến (ttyt_haichau_db)
                 </span>
-                <span class="hidden md:inline">✉️ ttythaichau@danang.gov.vn</span>
+                <span class="hidden md:inline">ttythaichau@danang.gov.vn</span>
             </div>
         </div>
     </div>
@@ -118,12 +118,11 @@
                     </div>
                 </div>
 
-                <!-- MENU 2: AI HỘI CHẨN CẬN LÂM SÀNG -->
+                <!-- MENU 2: AI HỘI CHẨN -->
                 <button type="button" id="top-nav-ai" onclick="openDoctorMenu('ai')"
                         class="px-3 py-2 rounded-xl font-bold text-xs text-slate-700 hover:bg-teal-50 hover:text-teal-700 flex items-center gap-1.5 whitespace-nowrap transition">
                     <span class="material-symbols-outlined text-base text-emerald-600">smart_toy</span>
-                    <span>AI Hội chẩn CLS</span>
-                    <span class="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">Gemini</span>
+                    <span>AI Hội chẩn</span>
                 </button>
 
                 <!-- MENU 3: TRA CỨU HỒ SƠ BỆNH ÁN -->
@@ -136,7 +135,7 @@
 
             </nav>
 
-            <!-- 3. Hộp Tài khoản Bác sĩ góc phải (Đã xóa nút Đồng bộ) -->
+            <!-- 3. Hộp Tài khoản Bác sĩ góc phải -->
             <div class="flex items-center shrink-0">
                 <div class="relative group py-1">
                     <button type="button" class="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full bg-teal-50/90 hover:bg-teal-100/80 border border-teal-200 transition">
@@ -205,27 +204,13 @@
             </span>
         </div>
 
-        <!-- Banner Loa gọi bệnh nhân vào phòng khám -->
-        <div id="doc-calling-banner" class="hidden p-4 rounded-2xl bg-gradient-to-r from-teal-600 to-teal-700 text-white shadow-lg flex items-center justify-between">
-            <div class="flex items-center gap-3">
-                <span class="material-symbols-outlined text-3xl animate-bounce">campaign</span>
-                <div>
-                    <p class="text-xs uppercase font-bold opacity-90">LOA GỌI SỐ PHÒNG KHÁM BÁC SĨ</p>
-                    <h3 id="doc-calling-text" class="font-heading text-base sm:text-lg font-extrabold">Đang mời bệnh nhân vào khám...</h3>
-                </div>
-            </div>
-            <button type="button" onclick="this.parentElement.classList.add('hidden')" class="px-3 py-1 rounded-full bg-white text-teal-700 text-xs font-bold">
-                Đóng
-            </button>
-        </div>
-
         <!-- ================================================================= -->
         <!-- VIEW 1: KHÁM BỆNH & KÊ ĐƠN (TÁCH THÀNH 2 TRANG RIÊNG BIỆT)        -->
         <!-- ================================================================= -->
         <section id="doc-view-exam" class="space-y-6">
 
             <!-- ============================================================= -->
-            <!-- TRANG 1.1: BẢNG DANH SÁCH BỆNH NHÂN CHỜ KHÁM (CÓ LỌC THEO NGÀY) -->
+            <!-- TRANG 1.1: BẢNG DANH SÁCH BỆNH NHÂN CHỜ KHÁM (10 DÒNG/TRANG)  -->
             <!-- ============================================================= -->
             <div id="doc-subview-queue" class="hospital-card rounded-2xl p-6 space-y-4">
 
@@ -310,11 +295,6 @@
                     </button>
 
                     <div class="flex flex-wrap items-center gap-2">
-                        <button type="button" onclick="reCallCurrentDoctorPatient()"
-                                class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold flex items-center gap-1.5 shadow-2xs transition">
-                            <span class="material-symbols-outlined text-base">volume_up</span>
-                            <span>Phát loa gọi bệnh nhân</span>
-                        </button>
                         <button type="button" onclick="openPatientHistoryModal()"
                                 class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold flex items-center gap-1.5 transition">
                             <span class="material-symbols-outlined text-base">history</span>
@@ -328,7 +308,7 @@
                     </div>
                 </div>
 
-                <!-- 1. Thông tin hành chính, Thẻ BHYT, Sinh hiệu & Tóm tắt AI của Bệnh nhân đang khám -->
+                <!-- 1. Thông tin hành chính, Thẻ BHYT & Sinh hiệu của Bệnh nhân đang khám -->
                 <div class="hospital-card rounded-2xl p-6 space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                         <div>
@@ -378,22 +358,12 @@
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs">
-                        <div class="p-3.5 rounded-xl bg-rose-50/80 border border-rose-200">
-                            <div class="font-bold text-rose-900 flex items-center gap-1.5 mb-1">
-                                <span class="material-symbols-outlined text-base text-rose-600">warning</span>
-                                <span>Tiền sử Dị ứng thuốc / Bệnh nền:</span>
-                            </div>
-                            <p id="exam-allergy-text" class="text-rose-800 font-semibold">Không có</p>
+                    <div class="p-3.5 rounded-xl bg-rose-50/80 border border-rose-200 text-xs">
+                        <div class="font-bold text-rose-900 flex items-center gap-1.5 mb-1">
+                            <span class="material-symbols-outlined text-base text-rose-600">warning</span>
+                            <span>Tiền sử Dị ứng thuốc / Bệnh nền:</span>
                         </div>
-
-                        <div class="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200">
-                            <div class="font-bold text-emerald-900 flex items-center gap-1.5 mb-1">
-                                <span class="material-symbols-outlined text-base text-emerald-700">smart_toy</span>
-                                <span>AI Tóm tắt bệnh sử & Cảnh báo sinh hiệu:</span>
-                            </div>
-                            <p id="exam-ai-summary-text" class="text-slate-700 whitespace-pre-line text-[11px]">Chưa có tóm tắt AI</p>
-                        </div>
+                        <p id="exam-allergy-text" class="text-rose-800 font-semibold">Không có</p>
                     </div>
                 </div>
 
@@ -409,7 +379,7 @@
                         </div>
                     </div>
 
-                    <div class="p-4 rounded-xl bg-indigo-50/50 border border-indigo-200 space-y-3">
+                    <div id="doc-cls-order-box" class="p-4 rounded-xl bg-indigo-50/50 border border-indigo-200 space-y-3">
                         <label id="doc-cls-catalog-label" class="text-xs font-bold text-indigo-950 block">Chọn dịch vụ Cận lâm sàng cần chỉ định thêm:</label>
                         <div id="doc-cls-catalog-checkboxes" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs"></div>
                         <div class="flex justify-end">
@@ -436,15 +406,9 @@
                         </h3>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                        <div class="sm:col-span-2">
-                            <label class="font-bold text-slate-700 block mb-1">Triệu chứng lâm sàng khi Bác sĩ thăm khám *</label>
-                            <input id="exam-clinical-symptoms" type="text" required placeholder="Mô tả triệu chứng thực thể khi khám..." class="w-full h-10 px-3 rounded-xl border-slate-300 text-xs"/>
-                        </div>
-                        <div>
-                            <label class="font-bold text-slate-700 block mb-1">Mã bệnh ICD-10 *</label>
-                            <input id="exam-icd10" type="text" required value="J02" placeholder="VD: J02, I10, M54.5" class="w-full h-10 px-3 rounded-xl border-slate-300 uppercase font-bold text-teal-700 text-xs"/>
-                        </div>
+                    <div>
+                        <label class="font-bold text-slate-700 block mb-1">Triệu chứng lâm sàng khi Bác sĩ thăm khám *</label>
+                        <input id="exam-clinical-symptoms" type="text" required placeholder="Mô tả triệu chứng thực thể khi khám..." class="w-full h-10 px-3 rounded-xl border-slate-300 text-xs"/>
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -464,10 +428,10 @@
                                 <span class="material-symbols-outlined text-base text-teal-700">medication</span>
                                 <span>ĐƠN THUỐC ĐIỀU TRỊ NGOẠI TRÚ (Lấy từ kho DANH_MUC_THUOC)</span>
                             </span>
-                            <button type="button" onclick="addPrescriptionRow()"
+                            <button type="button" id="btn-add-prescription-row" onclick="addPrescriptionRow()"
                                     class="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1 shadow-sm transition">
                                 <span class="material-symbols-outlined text-sm">add</span>
-                                <span>+ Thêm thuốc vào đơn</span>
+                                <span>Thêm thuốc vào đơn</span>
                             </button>
                         </div>
 
@@ -489,7 +453,7 @@
         </section>
 
         <!-- ================================================================= -->
-        <!-- VIEW 2: TRỢ LÝ AI HỘI CHẨN CẬN LÂM SÀNG & PHÁC ĐỒ (CỔNG 8001)     -->
+        <!-- VIEW 2: TRỢ LÝ AI HỘI CHẨN & PHÁC ĐỒ (CỔNG 8001)                  -->
         <!-- ================================================================= -->
         <section id="doc-view-ai" class="hidden space-y-6">
             <div class="hospital-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -516,9 +480,15 @@
                         <textarea id="ai-consult-stock-meds" rows="2" readonly class="w-full p-2.5 rounded-lg border-slate-200 bg-slate-50 text-slate-600 text-[11px]"></textarea>
                     </div>
 
-                    <div>
-                        <label class="font-bold text-slate-700 block mb-1">Đính kèm hình ảnh Cận lâm sàng (X-Quang, Siêu âm, Xét nghiệm):</label>
-                        <input id="ai-consult-files" type="file" multiple accept="image/*" class="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-teal-600/10 file:text-teal-700 file:font-bold"/>
+                    <div class="space-y-2">
+                        <label class="font-bold text-slate-700 block">Hình ảnh Cận lâm sàng đã chụp của bệnh nhân (tự động nạp từ Phòng CLS):</label>
+                        <div id="ai-consult-existing-cls-images" class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-400 italic">
+                            Chưa chọn hồ sơ bệnh nhân hoặc chưa có ảnh Cận lâm sàng.
+                        </div>
+                        <div>
+                            <label class="font-semibold text-slate-600 block mb-1 text-[11px]">Tải thêm ảnh bổ sung từ máy tính (nếu cần):</label>
+                            <input id="ai-consult-files" type="file" multiple accept="image/*" class="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-teal-600/10 file:text-teal-700 file:font-bold"/>
+                        </div>
                     </div>
 
                     <div>
@@ -553,13 +523,13 @@
         </section>
 
         <!-- ================================================================= -->
-        <!-- VIEW 3: TRA CỨU TẤT CẢ HỒ SƠ BỆNH ÁN CỦA BÁC SĨ ĐÓ                 -->
+        <!-- VIEW 3: TRA CỨU TẤT CẢ HỒ SƠ BỆNH ÁN CỦA BÁC SĨ ĐÓ (10 DÒNG/TRANG)-->
         <!-- ================================================================= -->
         <section id="doc-view-records" class="hidden hospital-card rounded-2xl p-6 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
                     <h3 class="font-heading text-base font-extrabold text-teal-950">Tra Cứu Hồ Sơ Bệnh Án Của Tôi</h3>
-                    <p class="text-xs text-slate-500">Tìm theo từ khóa hoặc lọc theo ngày khám để mở lại hồ sơ bệnh án chi tiết</p>
+                    <p class="text-xs text-slate-500">Tìm theo từ khóa hoặc lọc theo ngày khám để xem chi tiết và xuất file hồ sơ bệnh án (chế độ chỉ xem)</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2.5 text-xs">
                     <input id="doc-all-records-search" type="text" oninput="renderDoctorAllRecordsTable()"

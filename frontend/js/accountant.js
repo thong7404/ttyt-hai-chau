@@ -1,9 +1,15 @@
 const ACCOUNTANT_API_BASE = "http://127.0.0.1:8000/api/accountant";
 
+const ACCOUNTANT_PAGE_SIZE = 10;
+
 let cachedAccountantData = null;
 let pendingPaymentData = null;
 let accModalCloseCallback = null;
 let currentExportedInvoice = null;
+
+let accClsCurrentPage = 1;
+let accExamCurrentPage = 1;
+let accLedgerCurrentPage = 1;
 
 function getCurrentUser() {
     try {
@@ -35,6 +41,181 @@ function formatPaymentMethodLabel(methodCode) {
 
 function formatVnd(amount) {
     return Number(amount || 0).toLocaleString("vi-VN") + "đ";
+}
+
+function formatYmdLocal(dateObj) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+}
+
+function formatDmyFromYmd(ymd) {
+    if (!ymd || ymd.length < 10) return ymd || "";
+    const [y, m, d] = ymd.substring(0, 10).split("-");
+    return `${d}/${m}/${y}`;
+}
+
+function getWeekRangeFromYmd(ymdStr) {
+    const base = ymdStr ? new Date(ymdStr + "T00:00:00") : new Date();
+    const day = base.getDay();
+    const diffToMonday = day === 0 ? -6 : 1 - day;
+    const monday = new Date(base);
+    monday.setDate(base.getDate() + diffToMonday);
+    const sunday = new Date(monday);
+    sunday.setDate(monday.getDate() + 6);
+    return {
+        start: formatYmdLocal(monday),
+        end: formatYmdLocal(sunday)
+    };
+}
+
+function extractInvoiceDateYmd(inv) {
+    const raw = inv?.thoi_gian_thu || inv?.thoi_gian_tiep_nhan || "";
+    return String(raw).substring(0, 10);
+}
+
+function extractClsDateYmd(cls) {
+    const raw = cls?.thoi_gian_tiep_nhan || cls?.thoi_gian_co_ket_qua || "";
+    return String(raw).substring(0, 10);
+}
+
+/**
+ * Vẽ thanh phân trang dùng chung (10 dòng / trang) cho cả 3 danh sách Kế toán
+ */
+function renderAccountantPagination(targetId, paginationId, totalItems, currentPage, pageSize, pageFnName, options = {}) {
+    const targetEl = document.getElementById(targetId);
+    if (!targetEl) return;
+
+    const isCardList = Boolean(options.isCardList);
+    const itemLabel = options.itemLabel || "dòng";
+    const anchorEl = isCardList
+        ? targetEl
+        : (targetEl.closest(".overflow-x-auto") || targetEl.closest("table") || targetEl);
+
+    let pagerEl = document.getElementById(paginationId);
+    if (!pagerEl) {
+        pagerEl = document.createElement("div");
+        pagerEl.id = paginationId;
+        anchorEl.insertAdjacentElement("afterend", pagerEl);
+    }
+
+    if (totalItems === 0) {
+        pagerEl.className = "hidden";
+        pagerEl.innerHTML = "";
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+    const startItem = (safePage - 1) * pageSize + 1;
+    const endItem = Math.min(safePage * pageSize, totalItems);
+
+    const pages = [];
+    for (let p = 1; p <= totalPages; p++) {
+        if (p === 1 || p === totalPages || (p >= safePage - 1 && p <= safePage + 1)) {
+            pages.push(p);
+        } else if (pages[pages.length - 1] !== "...") {
+            pages.push("...");
+        }
+    }
+
+    const pageBtnsHtml = pages.map(p => {
+        if (p === "...") {
+            return `<span class="px-2 py-1 text-slate-400 font-bold">...</span>`;
+        }
+        const isActive = p === safePage;
+        return `
+            <button type="button" onclick="${pageFnName}(${p})"
+                    class="min-w-[32px] h-8 px-2.5 rounded-lg text-xs font-bold transition ${
+                        isActive
+                            ? "bg-teal-600 text-white shadow-2xs"
+                            : "bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200"
+                    }">
+                ${p}
+            </button>
+        `;
+    }).join("");
+
+    pagerEl.className = isCardList
+        ? "hospital-card rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+        : "pt-3 mt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs";
+
+    pagerEl.innerHTML = `
+        <div class="text-slate-500 font-semibold">
+            Hiển thị <b class="text-slate-800">${startItem}–${endItem}</b> / <b class="text-slate-800">${totalItems}</b> ${itemLabel} (Trang ${safePage}/${totalPages})
+        </div>
+        ${totalPages > 1 ? `
+            <div class="flex items-center gap-1.5">
+                <button type="button" onclick="${pageFnName}(${safePage - 1})" ${safePage <= 1 ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang trước
+                </button>
+                ${pageBtnsHtml}
+                <button type="button" onclick="${pageFnName}(${safePage + 1})" ${safePage >= totalPages ? "disabled" : ""}
+                        class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                    Trang sau
+                </button>
+            </div>
+        ` : ""}
+    `;
+}
+
+function getActiveLedgerPeriodFilter() {
+    const type = document.getElementById("acc-ledger-period-type")?.value || "ALL";
+    const today = new Date();
+    const todayYmd = formatYmdLocal(today);
+
+    if (type === "WEEK") {
+        const weekDate = document.getElementById("acc-ledger-week-date")?.value || todayYmd;
+        const range = getWeekRangeFromYmd(weekDate);
+        return {
+            type: "WEEK",
+            start: range.start,
+            end: range.end,
+            label: `Theo tuần (${formatDmyFromYmd(range.start)} – ${formatDmyFromYmd(range.end)})`
+        };
+    }
+
+    if (type === "MONTH") {
+        const defaultMonth = todayYmd.substring(0, 7);
+        const monthVal = document.getElementById("acc-ledger-month-val")?.value || defaultMonth;
+        const [y, m] = monthVal.split("-");
+        return {
+            type: "MONTH",
+            month: monthVal,
+            label: `Theo tháng (Tháng ${m}/${y})`
+        };
+    }
+
+    if (type === "YEAR") {
+        const yearVal = document.getElementById("acc-ledger-year-val")?.value || String(today.getFullYear());
+        return {
+            type: "YEAR",
+            year: yearVal,
+            label: `Theo năm (Năm ${yearVal})`
+        };
+    }
+
+    return {
+        type: "ALL",
+        label: "Tất cả thời gian"
+    };
+}
+
+function isYmdInPeriod(ymd, period) {
+    if (!period || period.type === "ALL") return true;
+    if (!ymd || ymd.length < 10) return false;
+    if (period.type === "WEEK") {
+        return ymd >= period.start && ymd <= period.end;
+    }
+    if (period.type === "MONTH") {
+        return ymd.substring(0, 7) === period.month;
+    }
+    if (period.type === "YEAR") {
+        return ymd.substring(0, 4) === String(period.year);
+    }
+    return true;
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -108,6 +289,10 @@ function switchAccountantView(viewName) {
             if (badge) badge.className = `px-1.5 py-0.2 rounded-full ${badgeConfig[v].idleCls} text-[10px] font-extrabold`;
         }
     });
+
+    if (viewName === "ledger" && cachedAccountantData) {
+        renderAccountantLedgerTable(false);
+    }
 }
 
 // =========================================================================
@@ -208,7 +393,9 @@ function ensureInvoiceExportModalDOM() {
                 </button>
             </div>
 
-            <div id="printable-invoice-area" class="p-6 space-y-4 text-xs text-slate-800 bg-white max-h-[72vh] overflow-y-auto"></div>
+            <div id="invoice-email-status-bar" class="hidden px-6 py-2.5 text-xs font-bold border-b flex items-center gap-2"></div>
+
+            <div id="printable-invoice-area" class="p-6 space-y-4 text-xs text-slate-800 bg-white max-h-[70vh] overflow-y-auto"></div>
 
             <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
                 <button type="button" onclick="closeInvoiceExportModal()"
@@ -294,9 +481,25 @@ function normalizeInvoiceForExport(inv) {
     };
 }
 
-function showAndExportHospitalInvoiceModal(rawInvoice) {
+function showAndExportHospitalInvoiceModal(rawInvoice, emailStatus = null) {
     if (!rawInvoice) return;
     ensureInvoiceExportModalDOM();
+
+    const emailBar = document.getElementById("invoice-email-status-bar");
+    if (emailBar) {
+        if (emailStatus && emailStatus.note) {
+            emailBar.className = emailStatus.sent
+                ? "px-6 py-2.5 text-xs font-bold border-b border-emerald-200 bg-emerald-50 text-emerald-800 flex items-center gap-2"
+                : "px-6 py-2.5 text-xs font-bold border-b border-amber-200 bg-amber-50 text-amber-800 flex items-center gap-2";
+            emailBar.innerHTML = `
+                <span class="material-symbols-outlined text-base shrink-0">${emailStatus.sent ? "mark_email_read" : "mail_off"}</span>
+                <span>${emailStatus.note}</span>
+            `;
+        } else {
+            emailBar.className = "hidden";
+            emailBar.innerHTML = "";
+        }
+    }
 
     const inv = normalizeInvoiceForExport(rawInvoice);
     currentExportedInvoice = inv;
@@ -578,32 +781,39 @@ async function loadAccountantDashboard() {
         if (!res.ok || data.status !== "success") return;
 
         cachedAccountantData = data;
+        populateLedgerYearOptions();
 
-        const stats = calculateHospitalRevenueSummary();
+        const overallStats = calculateHospitalRevenueSummary(false);
 
-        document.getElementById("acc-stat-unpaid-cls").textContent = `${stats.unpaidCls.length} chỉ định`;
-        document.getElementById("acc-stat-unpaid-inv").textContent = `${stats.unpaidInv.length} hóa đơn`;
-        document.getElementById("acc-stat-bhyt-paid").textContent = formatVnd(stats.paidBhyt);
-        document.getElementById("acc-stat-patient-paid").textContent = formatVnd(stats.paidPatient);
+        // 3 badge trên thanh menu luôn hiển thị tổng số thực tế cần xử lý
+        document.getElementById("badge-acc-cls").textContent = overallStats.unpaidCls.length;
+        document.getElementById("badge-acc-exam").textContent = overallStats.unpaidInv.length;
+        document.getElementById("badge-acc-ledger").textContent = overallStats.allInvoices.length;
 
-        document.getElementById("badge-acc-cls").textContent = stats.unpaidCls.length;
-        document.getElementById("badge-acc-exam").textContent = stats.unpaidInv.length;
-        document.getElementById("badge-acc-ledger").textContent = stats.allInvoices.length;
-
-        renderAccountantClsTable();
-        renderAccountantExamInvoices();
-        renderAccountantLedgerTable();
+        renderAccountantClsTable(false);
+        renderAccountantExamInvoices(false);
+        renderAccountantLedgerTable(false);
     } catch (e) {
         console.error("Lỗi tải dữ liệu Kế toán:", e);
     }
 }
 
 /**
- * Tính toán toàn bộ số liệu Báo cáo Doanh thu Viện phí (Đã thu, Chưa thu, BHYT, Thực thu BN, Phương thức, Đợt thu)
+ * Tính toán toàn bộ số liệu Báo cáo Doanh thu Viện phí (có hỗ trợ lọc theo Tuần / Tháng / Năm)
  */
-function calculateHospitalRevenueSummary() {
-    const allInvoices = cachedAccountantData?.invoices || [];
-    const allCls = cachedAccountantData?.cls_orders || [];
+function calculateHospitalRevenueSummary(usePeriodFilter = true) {
+    const period = usePeriodFilter ? getActiveLedgerPeriodFilter() : { type: "ALL", label: "Tất cả thời gian" };
+
+    const rawInvoices = cachedAccountantData?.invoices || [];
+    const rawCls = cachedAccountantData?.cls_orders || [];
+
+    const allInvoices = usePeriodFilter
+        ? rawInvoices.filter(i => isYmdInPeriod(extractInvoiceDateYmd(i), period))
+        : rawInvoices;
+
+    const allCls = usePeriodFilter
+        ? rawCls.filter(c => isYmdInPeriod(extractClsDateYmd(c), period))
+        : rawCls;
 
     const paidInv = allInvoices.filter(i => i.trang_thai_thu === "DaThu");
     const unpaidInv = allInvoices.filter(i => i.trang_thai_thu !== "DaThu");
@@ -673,6 +883,7 @@ function calculateHospitalRevenueSummary() {
     const collectionRate = grandTotalGoc > 0 ? ((paidGoc / grandTotalGoc) * 100).toFixed(1) : "100.0";
 
     return {
+        period,
         allInvoices,
         paidInv,
         unpaidInv,
@@ -704,7 +915,7 @@ function calculateHospitalRevenueSummary() {
 }
 
 // =========================================================================
-// 2. VIEW 1: THU PHÍ CẬN LÂM SÀNG (ĐỢT 1) -> ĐẨY SANG PHÒNG CLS (P201–P206)
+// 2. VIEW 1: THU PHÍ CẬN LÂM SÀNG (ĐỢT 1 • 10 DÒNG / TRANG)
 // =========================================================================
 function clearAccClsFilters() {
     const kwEl = document.getElementById("acc-cls-search");
@@ -716,13 +927,20 @@ function clearAccClsFilters() {
     if (stEl) stEl.value = "ALL";
     if (dtEl) dtEl.value = "";
     if (sortEl) sortEl.value = "ASC";
-    renderAccountantClsTable();
+    renderAccountantClsTable(true);
 }
 
-function renderAccountantClsTable() {
+function goToAccClsPage(page) {
+    accClsCurrentPage = Math.max(1, page);
+    renderAccountantClsTable(false);
+}
+
+function renderAccountantClsTable(resetPage = true) {
     if (!cachedAccountantData) return;
     const tbody = document.getElementById("acc-cls-tbody");
     if (!tbody) return;
+
+    if (resetPage) accClsCurrentPage = 1;
 
     const keyword = (document.getElementById("acc-cls-search")?.value || "").toLowerCase().trim();
     const statusFilter = document.getElementById("acc-cls-status-filter")?.value || "ALL";
@@ -733,7 +951,7 @@ function renderAccountantClsTable() {
         if (statusFilter !== "ALL" && c.trang_thai_nop_tien !== statusFilter) return false;
 
         if (dateFilter) {
-            const ordDate = String(c.thoi_gian_tiep_nhan || c.thoi_gian_co_ket_qua || "").substring(0, 10);
+            const ordDate = extractClsDateYmd(c);
             if (ordDate !== dateFilter) return false;
         }
 
@@ -747,8 +965,8 @@ function renderAccountantClsTable() {
     });
 
     list.sort((a, b) => {
-        const dA = String(a.thoi_gian_tiep_nhan || "").substring(0, 10);
-        const dB = String(b.thoi_gian_tiep_nhan || "").substring(0, 10);
+        const dA = extractClsDateYmd(a);
+        const dB = extractClsDateYmd(b);
         if (dA !== dB) {
             return sortOrder === "ASC" ? dA.localeCompare(dB) : dB.localeCompare(dA);
         }
@@ -759,10 +977,16 @@ function renderAccountantClsTable() {
 
     if (list.length === 0) {
         tbody.innerHTML = `<tr><td colspan="9" class="p-8 text-center text-slate-400">Không có chỉ định Cận lâm sàng nào khớp với bộ lọc hiện tại.</td></tr>`;
+        renderAccountantPagination("acc-cls-tbody", "acc-cls-pagination", 0, 1, ACCOUNTANT_PAGE_SIZE, "goToAccClsPage");
         return;
     }
 
-    tbody.innerHTML = list.map(c => {
+    const totalPages = Math.max(1, Math.ceil(list.length / ACCOUNTANT_PAGE_SIZE));
+    if (accClsCurrentPage > totalPages) accClsCurrentPage = totalPages;
+    const startIdx = (accClsCurrentPage - 1) * ACCOUNTANT_PAGE_SIZE;
+    const pageRows = list.slice(startIdx, startIdx + ACCOUNTANT_PAGE_SIZE);
+
+    tbody.innerHTML = pageRows.map(c => {
         const isPaid = c.trang_thai_nop_tien === "DaNop";
         const hasBhyt = Boolean(c.so_the_bhyt);
         const donGia = Number(c.don_gia_cls || 0);
@@ -816,10 +1040,20 @@ function renderAccountantClsTable() {
             </tr>
         `;
     }).join("");
+
+    renderAccountantPagination(
+        "acc-cls-tbody",
+        "acc-cls-pagination",
+        list.length,
+        accClsCurrentPage,
+        ACCOUNTANT_PAGE_SIZE,
+        "goToAccClsPage",
+        { itemLabel: "chỉ định" }
+    );
 }
 
 // =========================================================================
-// 3. VIEW 2: THU VIỆN PHÍ KHÁM & ĐƠN THUỐC (ĐỢT 2)
+// 3. VIEW 2: THU VIỆN PHÍ KHÁM & ĐƠN THUỐC (ĐỢT 2 • 10 HÓA ĐƠN / TRANG)
 // =========================================================================
 function clearAccExamFilters() {
     const kwEl = document.getElementById("acc-inv-search");
@@ -829,13 +1063,21 @@ function clearAccExamFilters() {
     if (kwEl) kwEl.value = "";
     if (stEl) stEl.value = "ALL";
     if (dtEl) dtEl.value = "";
-    renderAccountantExamInvoices();
+    renderAccountantExamInvoices(true);
 }
 
-function renderAccountantExamInvoices() {
+function goToAccExamPage(page) {
+    accExamCurrentPage = Math.max(1, page);
+    renderAccountantExamInvoices(false);
+    document.getElementById("acc-view-exam")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderAccountantExamInvoices(resetPage = true) {
     if (!cachedAccountantData) return;
     const container = document.getElementById("acc-exam-invoices-list");
     if (!container) return;
+
+    if (resetPage) accExamCurrentPage = 1;
 
     const keyword = (document.getElementById("acc-inv-search")?.value || "").toLowerCase().trim();
     const statusFilter = document.getElementById("acc-inv-status-filter")?.value || "ALL";
@@ -845,7 +1087,7 @@ function renderAccountantExamInvoices() {
         if (statusFilter !== "ALL" && inv.trang_thai_thu !== statusFilter) return false;
 
         if (dateFilter) {
-            const invDate = String(inv.thoi_gian_thu || inv.thoi_gian_tiep_nhan || "").substring(0, 10);
+            const invDate = extractInvoiceDateYmd(inv);
             if (invDate !== dateFilter) return false;
         }
 
@@ -859,10 +1101,16 @@ function renderAccountantExamInvoices() {
 
     if (list.length === 0) {
         container.innerHTML = `<div class="p-8 text-center hospital-card rounded-2xl text-xs text-slate-400">Không tìm thấy hóa đơn viện phí nào khớp với bộ lọc hiện tại.</div>`;
+        renderAccountantPagination("acc-exam-invoices-list", "acc-exam-pagination", 0, 1, ACCOUNTANT_PAGE_SIZE, "goToAccExamPage", { isCardList: true, itemLabel: "hóa đơn" });
         return;
     }
 
-    container.innerHTML = list.map(inv => {
+    const totalPages = Math.max(1, Math.ceil(list.length / ACCOUNTANT_PAGE_SIZE));
+    if (accExamCurrentPage > totalPages) accExamCurrentPage = totalPages;
+    const startIdx = (accExamCurrentPage - 1) * ACCOUNTANT_PAGE_SIZE;
+    const pageRows = list.slice(startIdx, startIdx + ACCOUNTANT_PAGE_SIZE);
+
+    container.innerHTML = pageRows.map(inv => {
         const isPaid = inv.trang_thai_thu === "DaThu";
         const displayItems = (inv.items && inv.items.length > 0)
             ? inv.items
@@ -946,39 +1194,93 @@ function renderAccountantExamInvoices() {
             </div>
         `;
     }).join("");
+
+    renderAccountantPagination(
+        "acc-exam-invoices-list",
+        "acc-exam-pagination",
+        list.length,
+        accExamCurrentPage,
+        ACCOUNTANT_PAGE_SIZE,
+        "goToAccExamPage",
+        { isCardList: true, itemLabel: "hóa đơn" }
+    );
 }
 
 // =========================================================================
-// 4. VIEW 3: SỔ HÓA ĐƠN, BẢNG TỔNG HỢP ĐÃ THU / CHƯA THU & XUẤT BÁO CÁO EXCEL
+// 4. VIEW 3: SỔ HÓA ĐƠN (LỌC THEO TUẦN / THÁNG / NĂM • 10 DÒNG / TRANG)
 // =========================================================================
 function ensureLedgerSummaryAndFilterDOM() {
-    const ledgerSection = document.getElementById("acc-view-ledger");
     const tbody = document.getElementById("acc-ledger-tbody");
-    if (!ledgerSection || !tbody || document.getElementById("acc-ledger-summary-box")) return;
+    if (!tbody || document.getElementById("acc-ledger-summary-box")) return;
 
     const tableEl = tbody.closest("table");
     const tableWrapper = tableEl ? tableEl.parentElement : null;
-    if (!tableWrapper) return;
+    if (!tableWrapper || !tableWrapper.parentElement) return;
 
-    // Chèn Khung Tổng Hợp Doanh Thu (Đã thu vs Chưa thu) + Bộ lọc ngay phía trên bảng Sổ hóa đơn
+    const today = new Date();
+    const todayYmd = formatYmdLocal(today);
+    const currentMonth = todayYmd.substring(0, 7);
+    const currentYear = today.getFullYear();
+
     const summaryContainer = document.createElement("div");
     summaryContainer.id = "acc-ledger-summary-box";
     summaryContainer.className = "space-y-4 mb-4";
     summaryContainer.innerHTML = `
+        <!-- Thanh chọn kỳ thống kê theo Tuần / Tháng / Năm -->
+        <div class="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <span class="font-extrabold text-teal-950 uppercase flex items-center gap-1.5">
+                    <span class="material-symbols-outlined text-base text-teal-700">calendar_month</span>
+                    <span>Kỳ thống kê:</span>
+                </span>
+                <select id="acc-ledger-period-type" onchange="onLedgerPeriodTypeChange()"
+                        class="h-9 px-3 rounded-lg border-teal-300 bg-white text-xs font-bold text-teal-800">
+                    <option value="ALL">Tất cả thời gian</option>
+                    <option value="WEEK">Theo tuần</option>
+                    <option value="MONTH">Theo tháng</option>
+                    <option value="YEAR">Theo năm</option>
+                </select>
+
+                <div id="acc-ledger-week-wrap" class="hidden flex items-center gap-2">
+                    <span class="text-slate-600 font-semibold">Chọn ngày trong tuần:</span>
+                    <input id="acc-ledger-week-date" type="date" value="${todayYmd}" onchange="renderAccountantLedgerTable(true)"
+                           class="h-9 px-2.5 rounded-lg border-teal-300 bg-white text-xs font-semibold text-slate-800"/>
+                </div>
+
+                <div id="acc-ledger-month-wrap" class="hidden flex items-center gap-2">
+                    <span class="text-slate-600 font-semibold">Chọn tháng:</span>
+                    <input id="acc-ledger-month-val" type="month" value="${currentMonth}" onchange="renderAccountantLedgerTable(true)"
+                           class="h-9 px-2.5 rounded-lg border-teal-300 bg-white text-xs font-semibold text-slate-800"/>
+                </div>
+
+                <div id="acc-ledger-year-wrap" class="hidden flex items-center gap-2">
+                    <span class="text-slate-600 font-semibold">Chọn năm:</span>
+                    <select id="acc-ledger-year-val" onchange="renderAccountantLedgerTable(true)"
+                            class="h-9 px-3 rounded-lg border-teal-300 bg-white text-xs font-bold text-slate-800">
+                        <option value="${currentYear}">Năm ${currentYear}</option>
+                    </select>
+                </div>
+            </div>
+
+            <span id="acc-ledger-period-badge" class="px-3 py-1 rounded-full bg-white border border-teal-200 text-teal-800 font-bold text-[11px]">
+                Kỳ đang xem: Tất cả thời gian
+            </span>
+        </div>
+
         <!-- Khung Thống Kê Quyết Toán: Đã thu vs Chưa thu -->
         <div id="acc-ledger-live-cards" class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs"></div>
 
-        <!-- Thanh bộ lọc Sổ hóa đơn -->
+        <!-- Thanh bộ lọc chi tiết Sổ hóa đơn -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
             <div class="lg:col-span-4">
                 <label class="font-bold text-slate-700 block mb-1">Tìm kiếm hóa đơn / bệnh nhân</label>
-                <input id="acc-ledger-search" type="text" oninput="renderAccountantLedgerTable()"
+                <input id="acc-ledger-search" type="text" oninput="renderAccountantLedgerTable(true)"
                        placeholder="Mã HĐ (#HD...), tên BN, mã HS, VNeID, mã GD..."
                        class="w-full h-9 px-3 rounded-lg border-slate-300 bg-white text-xs"/>
             </div>
             <div class="lg:col-span-3">
                 <label class="font-bold text-slate-700 block mb-1">Trạng thái quyết toán</label>
-                <select id="acc-ledger-status" onchange="renderAccountantLedgerTable()"
+                <select id="acc-ledger-status" onchange="renderAccountantLedgerTable(true)"
                         class="w-full h-9 px-2.5 rounded-lg border-slate-300 bg-white text-xs font-semibold text-slate-700">
                     <option value="ALL">-- Tất cả (Đã thu & Chưa thu) --</option>
                     <option value="DaThu">Đã thu về STK Bệnh viện</option>
@@ -987,7 +1289,7 @@ function ensureLedgerSummaryAndFilterDOM() {
             </div>
             <div class="lg:col-span-3">
                 <label class="font-bold text-slate-700 block mb-1">Phương thức thanh toán</label>
-                <select id="acc-ledger-method" onchange="renderAccountantLedgerTable()"
+                <select id="acc-ledger-method" onchange="renderAccountantLedgerTable(true)"
                         class="w-full h-9 px-2.5 rounded-lg border-slate-300 bg-white text-xs font-semibold text-slate-700">
                     <option value="ALL">-- Tất cả phương thức --</option>
                     <option value="ChuyenKhoan_VietQR">Chuyển khoản VietQR</option>
@@ -1004,7 +1306,7 @@ function ensureLedgerSummaryAndFilterDOM() {
             </div>
         </div>
     `;
-    ledgerSection.insertBefore(summaryContainer, tableWrapper);
+    tableWrapper.parentElement.insertBefore(summaryContainer, tableWrapper);
 
     // Chèn thêm phần tfoot tổng cộng cuối bảng Sổ hóa đơn
     if (tableEl && !document.getElementById("acc-ledger-tfoot")) {
@@ -1015,26 +1317,82 @@ function ensureLedgerSummaryAndFilterDOM() {
     }
 }
 
+function populateLedgerYearOptions() {
+    const yearSelect = document.getElementById("acc-ledger-year-val");
+    if (!yearSelect) return;
+
+    const prevVal = yearSelect.value;
+    const years = new Set([new Date().getFullYear()]);
+
+    (cachedAccountantData?.invoices || []).forEach(inv => {
+        const y = Number(extractInvoiceDateYmd(inv).substring(0, 4));
+        if (y >= 2020 && y <= 2100) years.add(y);
+    });
+    (cachedAccountantData?.cls_orders || []).forEach(c => {
+        const y = Number(extractClsDateYmd(c).substring(0, 4));
+        if (y >= 2020 && y <= 2100) years.add(y);
+    });
+
+    const sortedYears = Array.from(years).sort((a, b) => b - a);
+    yearSelect.innerHTML = sortedYears.map(y => `<option value="${y}">Năm ${y}</option>`).join("");
+
+    if (prevVal && sortedYears.includes(Number(prevVal))) {
+        yearSelect.value = prevVal;
+    }
+}
+
+function onLedgerPeriodTypeChange() {
+    const type = document.getElementById("acc-ledger-period-type")?.value || "ALL";
+    document.getElementById("acc-ledger-week-wrap")?.classList.toggle("hidden", type !== "WEEK");
+    document.getElementById("acc-ledger-month-wrap")?.classList.toggle("hidden", type !== "MONTH");
+    document.getElementById("acc-ledger-year-wrap")?.classList.toggle("hidden", type !== "YEAR");
+    renderAccountantLedgerTable(true);
+}
+
 function resetLedgerFilters() {
     const sEl = document.getElementById("acc-ledger-search");
     const stEl = document.getElementById("acc-ledger-status");
     const mEl = document.getElementById("acc-ledger-method");
+    const pType = document.getElementById("acc-ledger-period-type");
     if (sEl) sEl.value = "";
     if (stEl) stEl.value = "ALL";
     if (mEl) mEl.value = "ALL";
-    renderAccountantLedgerTable();
+    if (pType) pType.value = "ALL";
+    onLedgerPeriodTypeChange();
 }
 
-function renderAccountantLedgerTable() {
+function goToAccLedgerPage(page) {
+    accLedgerCurrentPage = Math.max(1, page);
+    renderAccountantLedgerTable(false);
+}
+
+function renderAccountantLedgerTable(resetPage = true) {
     if (!cachedAccountantData) return;
     ensureLedgerSummaryAndFilterDOM();
 
     const tbody = document.getElementById("acc-ledger-tbody");
     if (!tbody) return;
 
-    const stats = calculateHospitalRevenueSummary();
+    if (resetPage) accLedgerCurrentPage = 1;
 
-    // Vẽ 3 thẻ Tổng hợp Doanh thu (Đã thu / Chưa thu / Tổng phát sinh) ngay trên đầu Sổ hóa đơn
+    const stats = calculateHospitalRevenueSummary(true);
+
+    // Cập nhật 4 thẻ KPI trên cùng của Sổ hóa đơn theo đúng kỳ đang chọn
+    const setKpi = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+    };
+    setKpi("acc-stat-unpaid-cls", `${stats.unpaidCls.length} chỉ định`);
+    setKpi("acc-stat-unpaid-inv", `${stats.unpaidInv.length} hóa đơn`);
+    setKpi("acc-stat-bhyt-paid", formatVnd(stats.paidBhyt));
+    setKpi("acc-stat-patient-paid", formatVnd(stats.paidPatient));
+
+    const periodBadge = document.getElementById("acc-ledger-period-badge");
+    if (periodBadge) {
+        periodBadge.textContent = `Kỳ đang xem: ${stats.period.label}`;
+    }
+
+    // Vẽ 3 thẻ Tổng hợp Doanh thu (Đã thu / Chưa thu / Tổng phát sinh) theo kỳ
     const liveCards = document.getElementById("acc-ledger-live-cards");
     if (liveCards) {
         liveCards.innerHTML = `
@@ -1067,7 +1425,7 @@ function renderAccountantLedgerTable() {
             <!-- Thẻ 3: Tổng cộng phát sinh toàn viện -->
             <div class="p-4 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-2">
                 <div class="flex items-center justify-between">
-                    <span class="font-extrabold text-teal-950 uppercase">3. TỔNG PHÁT SINH TOÀN TRẠM (${stats.grandTotalCount} khoản)</span>
+                    <span class="font-extrabold text-teal-950 uppercase">3. TỔNG PHÁT SINH TRONG KỲ (${stats.grandTotalCount} khoản)</span>
                     <span class="px-2 py-0.5 rounded-full bg-teal-700 text-white font-bold text-[10px]">Đã thu + Chưa thu</span>
                 </div>
                 <div class="space-y-1 text-slate-700 pt-1 border-t border-teal-200/80">
@@ -1083,7 +1441,7 @@ function renderAccountantLedgerTable() {
     const statusFilter = document.getElementById("acc-ledger-status")?.value || "ALL";
     const methodFilter = document.getElementById("acc-ledger-method")?.value || "ALL";
 
-    const list = (cachedAccountantData.invoices || []).filter(inv => {
+    const list = stats.allInvoices.filter(inv => {
         if (statusFilter !== "ALL" && inv.trang_thai_thu !== statusFilter) return false;
         if (methodFilter !== "ALL" && (inv.phuong_thuc_thanh_toan || "ChuyenKhoan_VietQR") !== methodFilter) return false;
         if (!keyword) return true;
@@ -1095,9 +1453,15 @@ function renderAccountantLedgerTable() {
     });
 
     if (list.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400">Không có hóa đơn viện phí nào khớp với bộ lọc hiện tại.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400">Không có hóa đơn viện phí nào khớp với kỳ thống kê và bộ lọc hiện tại.</td></tr>`;
+        renderAccountantPagination("acc-ledger-tbody", "acc-ledger-pagination", 0, 1, ACCOUNTANT_PAGE_SIZE, "goToAccLedgerPage");
     } else {
-        tbody.innerHTML = list.map(inv => {
+        const totalPages = Math.max(1, Math.ceil(list.length / ACCOUNTANT_PAGE_SIZE));
+        if (accLedgerCurrentPage > totalPages) accLedgerCurrentPage = totalPages;
+        const startIdx = (accLedgerCurrentPage - 1) * ACCOUNTANT_PAGE_SIZE;
+        const pageRows = list.slice(startIdx, startIdx + ACCOUNTANT_PAGE_SIZE);
+
+        tbody.innerHTML = pageRows.map(inv => {
             const isPaid = inv.trang_thai_thu === "DaThu";
             return `
                 <tr class="hover:bg-slate-50">
@@ -1116,7 +1480,7 @@ function renderAccountantLedgerTable() {
                     <td class="p-3.5 font-semibold">${Number(inv.tong_tien_goc || 0).toLocaleString("vi-VN")}đ</td>
                     <td class="p-3.5 font-bold text-teal-700">${Number(inv.tien_bhyt_chi_tra || 0).toLocaleString("vi-VN")}đ</td>
                     <td class="p-3.5 font-bold text-rose-600">${Number(inv.tien_benh_nhan_tra || 0).toLocaleString("vi-VN")}đ</td>
-                    <td class="p-3.5 text-slate-500">${inv.thoi_gian_thu || "-"}</td>
+                    <td class="p-3.5 text-slate-500">${inv.thoi_gian_thu || (inv.thoi_gian_tiep_nhan ? `Tiếp nhận: ${inv.thoi_gian_tiep_nhan}` : "-")}</td>
                     <td class="p-3.5">
                         <div class="flex items-center gap-2">
                             <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-block whitespace-nowrap ${isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
@@ -1140,9 +1504,19 @@ function renderAccountantLedgerTable() {
                 </tr>
             `;
         }).join("");
+
+        renderAccountantPagination(
+            "acc-ledger-tbody",
+            "acc-ledger-pagination",
+            list.length,
+            accLedgerCurrentPage,
+            ACCOUNTANT_PAGE_SIZE,
+            "goToAccLedgerPage",
+            { itemLabel: "hóa đơn" }
+        );
     }
 
-    // Vẽ phần chân bảng (TFOOT) tổng hợp Đã thu / Chưa thu / Tổng cộng
+    // Vẽ phần chân bảng (TFOOT) tổng hợp Đã thu / Chưa thu / Tổng cộng theo kỳ
     const tfoot = document.getElementById("acc-ledger-tfoot");
     if (tfoot) {
         tfoot.innerHTML = `
@@ -1151,7 +1525,7 @@ function renderAccountantLedgerTable() {
                 <td class="p-3 font-extrabold">${formatVnd(stats.paidGoc)}</td>
                 <td class="p-3 font-extrabold text-teal-700">${formatVnd(stats.paidBhyt)}</td>
                 <td class="p-3 font-extrabold text-emerald-700 text-sm">${formatVnd(stats.paidPatient)}</td>
-                <td colspan="2" class="p-3 text-[11px] text-emerald-800">Đã đối soát về STK Bệnh viện</td>
+                <td colspan="2" class="p-3 text-[11px] text-emerald-800">${stats.period.label}</td>
             </tr>
             <tr class="bg-amber-50/90 text-amber-950 font-bold border-b border-amber-200">
                 <td colspan="3" class="p-3 text-right uppercase">Tổng tiền Bệnh viện CHƯA THU (${stats.unpaidInv.length} HĐ + ${stats.unpaidCls.length} CLS):</td>
@@ -1161,7 +1535,7 @@ function renderAccountantLedgerTable() {
                 <td colspan="2" class="p-3 text-[11px] text-amber-800">Đang chờ bệnh nhân thanh toán</td>
             </tr>
             <tr class="bg-teal-900 text-white font-extrabold">
-                <td colspan="3" class="p-3.5 text-right uppercase">TỔNG CỘNG PHÁT SINH TOÀN TRẠM (${stats.grandTotalCount} khoản):</td>
+                <td colspan="3" class="p-3.5 text-right uppercase">TỔNG CỘNG PHÁT SINH TRONG KỲ (${stats.grandTotalCount} khoản):</td>
                 <td class="p-3.5 text-sm">${formatVnd(stats.grandTotalGoc)}</td>
                 <td class="p-3.5 text-sm text-teal-200">${formatVnd(stats.grandTotalBhyt)}</td>
                 <td class="p-3.5 text-base text-amber-300">${formatVnd(stats.grandTotalPatient)}</td>
@@ -1190,7 +1564,7 @@ function ensureRevenueReportModalDOM() {
                             Báo Cáo Quyết Toán Doanh Thu Viện Phí & Quỹ BHYT
                         </h3>
                         <p class="text-[11px] text-teal-100">
-                            Tổng hợp đầy đủ: Tổng tiền đã thu, Tổng tiền chưa thu, Quỹ BHYT chi trả, Thực thu bệnh nhân & Sổ chi tiết
+                            Tổng hợp đầy đủ theo kỳ đang chọn: Đã thu, Chưa thu, Quỹ BHYT chi trả, Thực thu bệnh nhân & Sổ chi tiết
                         </p>
                     </div>
                 </div>
@@ -1239,16 +1613,11 @@ function closeRevenueReportModal() {
     }
 }
 
-/**
- * Khi Kế toán bấm nút "Xuất Báo Cáo Doanh Thu (Excel/CSV)":
- * 1. Tự động tải ngay file Excel (.xls) có kẻ khung bảng biểu & tổng hợp Đã thu / Chưa thu
- * 2. Đồng thời mở cửa sổ Báo cáo chi tiết trên màn hình (cho phép tải thêm CSV hoặc In PDF)
- */
 function exportInvoicesCsv() {
     if (!cachedAccountantData) return;
     ensureRevenueReportModalDOM();
 
-    const stats = calculateHospitalRevenueSummary();
+    const stats = calculateHospitalRevenueSummary(true);
     const user = getCurrentUser();
     const reporterName = (user && user.ho_ten) ? user.ho_ten : "CN. Lê Thị Thu Ngân";
     const nowStr = new Date().toLocaleString("vi-VN");
@@ -1262,13 +1631,9 @@ function exportInvoicesCsv() {
     modal.classList.remove("hidden");
     modal.classList.add("flex");
 
-    // Tự động tải ngay file Excel chuẩn Kế toán (.xls)
     downloadRevenueExcelFile();
 }
 
-/**
- * Xây dựng nội dung Báo cáo quyết toán doanh thu (Dùng chung cho Modal xem trước, Bản in PDF & File Excel .xls)
- */
 function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
     const paidRowsHtml = stats.paidInv.map((inv, idx) => `
         <tr>
@@ -1287,7 +1652,6 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
         </tr>
     `).join("");
 
-    // Danh sách các khoản CHƯA THU (Gồm cả Hóa đơn ChuaThu và Chỉ định CLS ChuaNop)
     const unpaidCombinedRows = [
         ...stats.unpaidInv.map(inv => ({
             ma_chung_tu: `HĐ #${inv.ma_hoa_don}`,
@@ -1336,11 +1700,10 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                 <td style="color:#b45309; font-weight:bold; padding:6px; border:1px solid #cbd5e1;">${u.trang_thai}</td>
             </tr>
         `).join("")
-        : `<tr><td colspan="11" style="text-align:center; padding:12px; border:1px solid #cbd5e1; color:#64748b;">Tất cả các khoản viện phí đều đã được thu đủ 100%!</td></tr>`;
+        : `<tr><td colspan="11" style="text-align:center; padding:12px; border:1px solid #cbd5e1; color:#64748b;">Tất cả các khoản viện phí trong kỳ đều đã được thu đủ 100%!</td></tr>`;
 
     return `
         <div style="font-family: Arial, sans-serif; color: #0f172a;">
-            <!-- Tiêu đề đơn vị -->
             <table style="width:100%; border-collapse:collapse; margin-bottom:12px;">
                 <tr>
                     <td colspan="6" style="font-weight:bold; font-size:13px; color:#0f766e;">
@@ -1350,6 +1713,7 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                     </td>
                     <td colspan="6" style="text-align:right; font-size:11px; color:#334155;">
                         <b>Mẫu số: BC-VP01/TTYT-HC</b><br/>
+                        Kỳ báo cáo: <b>${stats.period.label}</b><br/>
                         Thời gian lập báo cáo: <b>${nowStr}</b><br/>
                         STK Bệnh viện: <b>0041000888999 - Vietcombank</b>
                     </td>
@@ -1361,11 +1725,10 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                     BÁO CÁO QUYẾT TOÁN DOANH THU VIỆN PHÍ & QUỸ BẢO HIỂM Y TẾ
                 </h2>
                 <p style="margin:4px 0 0; font-size:12px; color:#0f766e; font-weight:bold;">
-                    Người lập báo cáo: ${reporterName} • Tỷ lệ hoàn thành thu ngân: ${stats.collectionRate}%
+                    Kỳ thống kê: ${stats.period.label} • Người lập: ${reporterName} • Tỷ lệ đã thu: ${stats.collectionRate}%
                 </p>
             </div>
 
-            <!-- MỤC I: BẢNG TỔNG HỢP DOANH THU BỆNH VIỆN (ĐÃ THU & CHƯA THU) -->
             <h3 style="font-size:13px; font-weight:bold; color:#0f766e; text-transform:uppercase; margin: 14px 0 6px;">
                 I. BẢNG TỔNG HỢP DOANH THU BỆNH VIỆN (TỔNG ĐÃ THU & TỔNG CHƯA THU)
             </h3>
@@ -1424,7 +1787,7 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                     <tr style="background:#134e4a; color:#ffffff; font-weight:800;">
                         <td style="padding:9px 8px; border:1px solid #134e4a; text-align:center;">3</td>
                         <td style="padding:9px 8px; border:1px solid #134e4a; text-transform:uppercase;">
-                            TỔNG CỘNG DOANH THU PHÁT SINH TOÀN TRẠM (1 + 2)
+                            TỔNG CỘNG DOANH THU PHÁT SINH TRONG KỲ (1 + 2)
                         </td>
                         <td style="padding:9px 8px; border:1px solid #134e4a; text-align:center;">${stats.grandTotalCount} khoản</td>
                         <td style="padding:9px 8px; border:1px solid #134e4a; text-align:right;">${stats.grandTotalGoc.toLocaleString("vi-VN")}</td>
@@ -1434,7 +1797,6 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                 </tbody>
             </table>
 
-            <!-- MỤC II: PHÂN TÍCH DOANH THU ĐÃ THU THEO PHƯƠNG THỨC THANH TOÁN & ĐỢT THU -->
             <h3 style="font-size:13px; font-weight:bold; color:#0f766e; text-transform:uppercase; margin: 14px 0 6px;">
                 II. PHÂN TÍCH SỐ TIỀN ĐÃ THU THEO PHƯƠNG THỨC THANH TOÁN & ĐỢT THU NGÂN
             </h3>
@@ -1487,7 +1849,6 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                 </tbody>
             </table>
 
-            <!-- MỤC III: DANH SÁCH CHI TIẾT HÓA ĐƠN ĐÃ THU -->
             <h3 style="font-size:13px; font-weight:bold; color:#047857; text-transform:uppercase; margin: 14px 0 6px;">
                 III. DANH SÁCH CHI TIẾT HÓA ĐƠN BỆNH VIỆN ĐÃ THU (${stats.paidInv.length} HÓA ĐƠN)
             </h3>
@@ -1522,7 +1883,6 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                 </tbody>
             </table>
 
-            <!-- MỤC IV: DANH SÁCH CHI TIẾT CÁC KHOẢN CHƯA THU -->
             <h3 style="font-size:13px; font-weight:bold; color:#b45309; text-transform:uppercase; margin: 14px 0 6px;">
                 IV. DANH SÁCH CHI TIẾT CÁC KHOẢN BỆNH VIỆN CHƯA THU (${stats.unpaidTotalCount} KHOẢN CHỜ THU)
             </h3>
@@ -1556,7 +1916,6 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                 </tbody>
             </table>
 
-            <!-- Chữ ký xác nhận cuối báo cáo -->
             <table style="width:100%; border-collapse:collapse; margin-top:20px; font-size:12px;">
                 <tr>
                     <td colspan="6" style="text-align:center; padding:10px;">
@@ -1575,12 +1934,9 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
     `;
 }
 
-/**
- * Tải file Excel (.xls) có định dạng bảng biểu, màu sắc, kẻ khung và giữ nguyên số 0 ở đầu cho VNeID/STK
- */
 function downloadRevenueExcelFile() {
     if (!cachedAccountantData) return;
-    const stats = calculateHospitalRevenueSummary();
+    const stats = calculateHospitalRevenueSummary(true);
     const user = getCurrentUser();
     const reporterName = (user && user.ho_ten) ? user.ho_ten : "CN. Lê Thị Thu Ngân";
     const nowStr = new Date().toLocaleString("vi-VN");
@@ -1624,12 +1980,9 @@ function downloadRevenueExcelFile() {
     link.click();
 }
 
-/**
- * Tải file CSV (.csv) có đầy đủ cả 4 phần: Tổng hợp Đã thu / Chưa thu, Phân tích phương thức & Chi tiết hóa đơn
- */
 function downloadRevenueCsvFile() {
     if (!cachedAccountantData) return;
-    const stats = calculateHospitalRevenueSummary();
+    const stats = calculateHospitalRevenueSummary(true);
     const user = getCurrentUser();
     const reporterName = (user && user.ho_ten) ? user.ho_ten : "CN. Lê Thị Thu Ngân";
     const nowStr = new Date().toLocaleString("vi-VN");
@@ -1640,7 +1993,7 @@ function downloadRevenueCsvFile() {
     const rows = [
         ["SỞ Y TẾ TP. ĐÀ NẴNG - TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU"],
         ["BÁO CÁO QUYẾT TOÁN DOANH THU VIỆN PHÍ & QUỸ BẢO HIỂM Y TẾ (PHÒNG TÀI CHÍNH - KẾ TOÁN P104)"],
-        ["Thời gian xuất báo cáo:", nowStr, "Người lập biểu:", reporterName, "STK Bệnh viện:", "0041000888999 - Vietcombank"],
+        ["Kỳ thống kê:", stats.period.label, "Thời gian xuất báo cáo:", nowStr, "Người lập biểu:", reporterName],
         [],
         ["I. BẢNG TỔNG HỢP DOANH THU BỆNH VIỆN (ĐÃ THU & CHƯA THU)"],
         ["STT", "Chỉ Tiêu Tổng Hợp", "Số Lượng", "Tổng Chi Phí Gốc (VNĐ)", "Quỹ BHYT Chi Trả (VNĐ)", "Bệnh Nhân Đồng Chi Trả (VNĐ)"],
@@ -1648,7 +2001,7 @@ function downloadRevenueCsvFile() {
         [2, "TỔNG TIỀN BỆNH VIỆN CHƯA THU (Đang chờ thu)", `${stats.unpaidTotalCount} khoản`, stats.unpaidTotalGoc, stats.unpaidTotalBhyt, stats.unpaidTotalPatient],
         ["2.1", "  - Hóa đơn Khám & Đơn thuốc chưa thu (Đợt 2)", `${stats.unpaidInv.length} hóa đơn`, stats.unpaidInvGoc, stats.unpaidInvBhyt, stats.unpaidInvPatient],
         ["2.2", "  - Chỉ định Cận lâm sàng chưa nộp phí (Đợt 1)", `${stats.unpaidCls.length} chỉ định`, stats.unpaidClsGoc, stats.unpaidClsBhyt, stats.unpaidClsPatient],
-        [3, "TỔNG CỘNG DOANH THU PHÁT SINH TOÀN TRẠM (1 + 2)", `${stats.grandTotalCount} khoản`, stats.grandTotalGoc, stats.grandTotalBhyt, stats.grandTotalPatient],
+        [3, "TỔNG CỘNG DOANH THU PHÁT SINH TRONG KỲ (1 + 2)", `${stats.grandTotalCount} khoản`, stats.grandTotalGoc, stats.grandTotalBhyt, stats.grandTotalPatient],
         [],
         ["II. PHÂN TÍCH DOANH THU ĐÃ THU THEO PHƯƠNG THỨC THANH TOÁN & ĐỢT THU"],
         ["Phân Loại", "Số Lượng HĐ", "Tổng Chi Phí Gốc (VNĐ)", "Quỹ BHYT Chi Trả (VNĐ)", "Thực Thu Bệnh Nhân (VNĐ)"],
@@ -1834,12 +2187,12 @@ function ensureHospitalPaymentModalExists() {
             <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4">
                 <img id="vietqr-img-preview" src="" alt="VietQR TTYT Hải Châu" class="w-28 h-28 rounded-xl border border-slate-300 bg-white p-1 shrink-0 object-contain"/>
                 <div class="space-y-1.5 flex-1">
-                    <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Quét mã chuyển về STK Bệnh viện</span>
+                    <span id="vietqr-badge-label" class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Quét mã chuyển về STK Bệnh viện</span>
                     <div id="pay-modal-transfer-content" class="p-2 rounded bg-white border border-slate-300 font-mono font-bold text-teal-700 text-xs">
                         TTYT HC THANH TOAN
                     </div>
                     <div>
-                        <label class="font-bold text-slate-700 block mb-0.5">Mã giao dịch ngân hàng:</label>
+                        <label id="pay-modal-tx-label" class="font-bold text-slate-700 block mb-0.5">Mã giao dịch ngân hàng:</label>
                         <input id="pay-modal-tx-code" type="text" class="w-full h-8 px-2.5 rounded-lg border-slate-300 font-mono font-bold text-emerald-800 text-xs"/>
                     </div>
                 </div>
@@ -1863,11 +2216,27 @@ function ensureHospitalPaymentModalExists() {
 function toggleVietQrDisplay() {
     const method = document.querySelector('input[name="hospital_pay_method"]:checked')?.value || "ChuyenKhoan_VietQR";
     const txInput = document.getElementById("pay-modal-tx-code");
+    const qrImg = document.getElementById("vietqr-img-preview");
+    const qrBadge = document.getElementById("vietqr-badge-label");
+    const transferBox = document.getElementById("pay-modal-transfer-content");
+    const txLabel = document.getElementById("pay-modal-tx-label");
     const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").substring(2, 12);
 
-    if (method === "TienMat") txInput.value = `TM-P104-${stamp}`;
-    else if (method === "ViDienTu_VNeID") txInput.value = `VNEID-PAY-${stamp}`;
-    else txInput.value = `VCB-FT${stamp}`;
+    const isCash = method === "TienMat";
+    if (qrImg) qrImg.classList.toggle("hidden", isCash);
+    if (qrBadge) qrBadge.classList.toggle("hidden", isCash);
+    if (transferBox) transferBox.classList.toggle("hidden", isCash);
+
+    if (isCash) {
+        if (txLabel) txLabel.textContent = "Mã phiếu thu tiền mặt tại Quầy P104:";
+        txInput.value = `TM-P104-${stamp}`;
+    } else if (method === "ViDienTu_VNeID") {
+        if (txLabel) txLabel.textContent = "Mã giao dịch VNeID:";
+        txInput.value = `VNEID-PAY-${stamp}`;
+    } else {
+        if (txLabel) txLabel.textContent = "Mã giao dịch ngân hàng:";
+        txInput.value = `VCB-FT${stamp}`;
+    }
 }
 
 function closeHospitalPaymentModal() {
@@ -1891,7 +2260,7 @@ function confirmCollectCls(maChiDinh, maHoSo, tenBenhNhan, soTienBnTra) {
     };
 
     const transferNote = `TTYT HC CLS ${maHoSo}`;
-    document.getElementById("pay-modal-title").textContent = `Thu Phí CLS (#${maChiDinh}) - BN: ${tenBenhNhan}`;
+    document.getElementById("pay-modal-title").textContent = `Thu Phí CLS - BN: ${tenBenhNhan}`;
     document.getElementById("pay-modal-patient-stk").value = clsItem?.stk_ngan_hang || "";
     document.getElementById("pay-modal-hospital-stk").value = "0041000888999 - Vietcombank (TTYT Phường Hải Châu)";
     document.getElementById("pay-modal-amount").textContent = Number(soTienBnTra).toLocaleString("vi-VN") + "đ";
@@ -1967,6 +2336,12 @@ async function submitConfirmHospitalPayment() {
             return;
         }
 
+        const emailStatus = {
+            sent: Boolean(data.email_sent),
+            email: data.email || null,
+            note: data.email_note || ""
+        };
+
         closeHospitalPaymentModal();
         await loadAccountantDashboard();
 
@@ -1982,7 +2357,7 @@ async function submitConfirmHospitalPayment() {
         }
 
         if (exportedInv) {
-            showAndExportHospitalInvoiceModal(exportedInv);
+            showAndExportHospitalInvoiceModal(exportedInv, emailStatus);
         } else if (paymentSnapshot.type === "CLS") {
             openInvoiceExportByClsOrder(paymentSnapshot.ma_chi_dinh_cls, paymentSnapshot.ma_ho_so_kham);
         }
