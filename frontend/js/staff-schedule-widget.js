@@ -6,6 +6,7 @@
     const WEEKLY_BOARD_API_URL = "http://127.0.0.1:8000/api/schedules/weekly-board";
 
     // true  = Chỉ mở khóa khi đang nằm trong ĐÚNG khung giờ ca trực (Sáng 07:00-11:30 | Chiều 13:00-16:30 | Đêm 16:30-07:00)
+    //         Riêng nhân sự trực CẢ Ca Sáng & Ca Chiều trong cùng ngày sẽ KHÔNG bị khóa khung nghỉ trưa (11:30-13:00)
     // false = Mở khóa cả ngày miễn là nhân sự có lịch trực trong ngày hôm nay
     const CHECK_EXACT_SHIFT_TIME = true;
 
@@ -34,6 +35,12 @@
         }
     }
 
+    function escapeSchedHtml(str) {
+        const div = document.createElement("div");
+        div.textContent = String(str ?? "");
+        return div.innerHTML;
+    }
+
     function formatYmd(dateObj) {
         const y = dateObj.getFullYear();
         const m = String(dateObj.getMonth() + 1).padStart(2, "0");
@@ -47,6 +54,20 @@
         return `${d}/${m}`;
     }
 
+    function formatDmyFromYmd(ymd) {
+        if (!ymd || ymd.length < 10) return ymd || "";
+        const [y, m, d] = ymd.substring(0, 10).split("-");
+        return `${d}/${m}/${y}`;
+    }
+
+    function getVietnameseDayName(ymd) {
+        if (!ymd) return "";
+        const d = new Date(ymd + "T00:00:00");
+        if (isNaN(d.getTime())) return "";
+        const map = ["Chủ Nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
+        return map[d.getDay()] || "";
+    }
+
     function getBaseWeekMonday() {
         const today = new Date();
         const dayOfWeek = today.getDay();
@@ -55,6 +76,29 @@
         monday.setDate(today.getDate() + diffToMonday + (scheduleWeekOffset * 7));
         monday.setHours(0, 0, 0, 0);
         return monday;
+    }
+
+    function getCurrentWeekDaysList() {
+        const monday = getBaseWeekMonday();
+        const dayNames = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"];
+        const todayStr = formatYmd(new Date());
+        const weekDays = [];
+
+        for (let i = 0; i < 7; i++) {
+            const d = new Date(monday);
+            d.setDate(monday.getDate() + i);
+            const ymd = formatYmd(d);
+            weekDays.push({
+                index: i,
+                name: dayNames[i],
+                ymd: ymd,
+                dm: formatDm(d),
+                fullLabel: `${formatDm(d)}/${d.getFullYear()}`,
+                isToday: ymd === todayStr,
+                isPast: ymd < todayStr
+            });
+        }
+        return weekDays;
     }
 
     function normalizeShiftCode(ca) {
@@ -131,6 +175,26 @@
         return "TEAM_4_RECEP_ACC";
     }
 
+    function getSubTeamLabel(teamCode) {
+        const map = {
+            TEAM_1_DOCTOR: "Phân đội 1: Bác sĩ Khám",
+            TEAM_2_NURSE: "Phân đội 2: ĐD & Sinh hiệu",
+            TEAM_3_CLS_PHARM: "Phân đội 3: CLS & Dược",
+            TEAM_4_RECEP_ACC: "Phân đội 4: Tiếp nhận & KT"
+        };
+        return map[teamCode] || "Nhân sự trực";
+    }
+
+    function getSubTeamSortRank(teamCode) {
+        const map = {
+            TEAM_1_DOCTOR: 1,
+            TEAM_2_NURSE: 2,
+            TEAM_3_CLS_PHARM: 3,
+            TEAM_4_RECEP_ACC: 4
+        };
+        return map[teamCode] || 9;
+    }
+
     function isRecordBelongToCurrentUser(staffRecord, currentUser) {
         if (!currentUser) return false;
         if (staffRecord.ma_nhan_vien && currentUser.ma_nhan_vien && String(staffRecord.ma_nhan_vien) === String(currentUser.ma_nhan_vien)) {
@@ -189,6 +253,47 @@
         return false;
     }
 
+    function findActiveShiftForUser(myShifts, now = new Date()) {
+        const directActive = myShifts.find(s => isShiftCurrentlyActive(s, now)) || null;
+        if (directActive) return directActive;
+
+        // Nếu nhân sự làm CẢ Ca Sáng và Ca Chiều trong ngày hôm nay -> KHÔNG khóa khung giờ nghỉ trưa (11:30 - 13:00)
+        // Các trường hợp còn lại (chỉ làm Ca Sáng, chỉ làm Ca Chiều, hoặc chỉ trực Đêm) -> vẫn khóa khung nghỉ trưa
+        const todayYmd = formatYmd(now);
+        const minutesNow = now.getHours() * 60 + now.getMinutes();
+        if (minutesNow >= (11 * 60 + 30) && minutesNow < (13 * 60)) {
+            const todayMorning = myShifts.find(
+                s => String(s.ngay_lam_viec || "").substring(0, 10) === todayYmd && normalizeShiftCode(s.ca_truc) === "Sang"
+            );
+            const todayAfternoon = myShifts.find(
+                s => String(s.ngay_lam_viec || "").substring(0, 10) === todayYmd && normalizeShiftCode(s.ca_truc) === "Chieu"
+            );
+            if (todayMorning && todayAfternoon) {
+                return {
+                    ...todayMorning,
+                    _isFullDayLunchBridge: true
+                };
+            }
+        }
+
+        return null;
+    }
+
+    function isShiftUpcoming(shiftRecord, now = new Date()) {
+        const sDate = String(shiftRecord.ngay_lam_viec || "").substring(0, 10);
+        const ca = normalizeShiftCode(shiftRecord.ca_truc);
+        const todayYmd = formatYmd(now);
+
+        if (sDate > todayYmd) return true;
+        if (sDate < todayYmd) return false;
+
+        const minutesNow = now.getHours() * 60 + now.getMinutes();
+        if (ca === "Sang") return minutesNow < (7 * 60);
+        if (ca === "Chieu") return minutesNow < (13 * 60);
+        if (ca === "Dem") return minutesNow < (16 * 60 + 30);
+        return false;
+    }
+
     function getShiftSortKey(shiftRecord) {
         const d = String(shiftRecord.ngay_lam_viec || "").substring(0, 10);
         const ca = normalizeShiftCode(shiftRecord.ca_truc);
@@ -203,7 +308,6 @@
         const hoTen = String(staffProfile?.ho_ten || activeShift?.ten_nhan_su || "").toLowerCase();
         const chuyenMon = String(staffProfile?.chuyen_mon || activeShift?.chuyen_mon || "").toLowerCase();
 
-        // 1. Kỹ thuật viên Cận lâm sàng -> Chỉ mở "Cận lâm sàng"
         if (
             chucVu === "KTV_CLS" ||
             loaiPhong === "PhongCLS" ||
@@ -214,7 +318,6 @@
             return { module: "cls", label: "Cận lâm sàng" };
         }
 
-        // 2. Nhân viên Tiếp nhận / Tiếp đón -> Chỉ mở "Tiếp nhận"
         if (
             chucVu === "TiepDon" ||
             chucVu === "TiepNhan" ||
@@ -225,7 +328,6 @@
             return { module: "reception", label: "Tiếp nhận bệnh nhân" };
         }
 
-        // 3. Điều dưỡng Đo sinh hiệu -> Chỉ mở "Sinh hiệu"
         return { module: "vitals", label: "Đo chỉ số sinh hiệu" };
     }
 
@@ -385,11 +487,15 @@
                 : ` • Toàn bộ chức năng theo vai trò đã được mở khóa`;
 
             banner.className = "p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-2 shadow-xs";
+            const activeShiftText = s._isFullDayLunchBridge
+                ? "Ca Sáng & Ca Chiều (07:00 - 16:30 • Mở xuyên khung nghỉ trưa)"
+                : getShiftDisplayName(s.ca_truc);
+
             banner.innerHTML = `
                 <div class="flex items-center gap-2">
                     <span class="material-symbols-outlined text-emerald-600 text-lg">verified_user</span>
                     <span>
-                        <b>Đang trong ca trực:</b> ${getShiftDisplayName(s.ca_truc)} • Phòng <b>${s.so_phong}</b> (${s.ten_phong || ""})${roleScopeText}
+                        <b>Đang trong ca trực:</b> ${activeShiftText} • Phòng <b>${s.so_phong}</b> (${s.ten_phong || ""})${roleScopeText}
                     </span>
                 </div>
             `;
@@ -432,12 +538,12 @@
             ...s,
             ca_truc: normalizeShiftCode(s.ca_truc)
         }));
+        const now = new Date();
         const myShifts = allShifts.filter(s => isRecordBelongToCurrentUser(s, user));
-        const activeShift = myShifts.find(s => isShiftCurrentlyActive(s)) || null;
+        const activeShift = findActiveShiftForUser(myShifts, now);
 
-        const todayYmd = formatYmd(new Date());
         const upcomingShifts = myShifts
-            .filter(s => String(s.ngay_lam_viec || "").substring(0, 10) >= todayYmd)
+            .filter(s => isShiftUpcoming(s, now))
             .sort((a, b) => getShiftSortKey(a).localeCompare(getShiftSortKey(b)));
 
         const staffProfile = (cachedBoardData.danh_sach_nhan_su || []).find(st => isRecordBelongToCurrentUser(st, user)) || user;
@@ -475,7 +581,6 @@
             }
         });
 
-        // Nếu KHÔNG có lịch làm việc hiện tại -> Khóa và ép chuyển sang màn hình Lịch làm việc
         if (!currentAccessState.hasActiveShift) {
             scheduleViewMode = "MINE";
             window.openSharedWorkScheduleView(true);
@@ -483,7 +588,6 @@
             return;
         }
 
-        // Nếu CÓ lịch làm việc & là NVYT -> Ở lần tải đầu tự mở đúng tab chuyên trách (Tiếp nhận / Sinh hiệu / Cận lâm sàng)
         if (!hasAppliedInitialAccessRoute) {
             hasAppliedInitialAccessRoute = true;
             if (user.vai_tro === "NVYT" && allowedNavBtnToActivate && currentAccessState.allowedNvytModule !== "reception") {
@@ -520,7 +624,6 @@
         if (headerNav) {
             headerNav.appendChild(btn);
 
-            // Chặn click ở Capture Phase đối với mọi tab bị khóa theo lịch trực hoặc vai trò
             if (!headerNav._schLockClickBound) {
                 headerNav.addEventListener("click", (e) => {
                     const lockedEl = e.target.closest('[data-schedule-locked="1"]');
@@ -663,14 +766,36 @@
                                 <tbody id="sh-matrix-tbody" class="divide-y divide-slate-200 text-xs"></tbody>
                             </table>
                         </div>
-                        <div class="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+                        <div class="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex flex-col lg:flex-row items-center justify-between gap-2.5 text-xs text-slate-500">
                             <div class="flex items-center gap-1.5">
                                 <span class="material-symbols-outlined text-teal-600 text-base">verified_user</span>
                                 <span>Dữ liệu lịch trực 3 ca đồng bộ trực tiếp từ bảng <strong>LICH_LAM_VIEC</strong> (Phân công bởi Quản trị viên).</span>
                             </div>
-                            <div class="flex items-center gap-3">
-                                <button type="button" onclick="exportSharedScheduleCsv()" class="text-teal-700 hover:underline font-semibold flex items-center gap-0.5">
-                                    <span class="material-symbols-outlined text-sm">download</span>Xuất Excel/CSV
+                            <div class="flex flex-wrap items-center gap-2">
+                                <div class="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-2xs">
+                                    <span class="text-[11px] font-bold text-slate-600">Ngày:</span>
+                                    <input id="sh-export-day-input" type="date" value="${formatYmd(new Date())}"
+                                           class="h-6 px-1.5 rounded border-slate-200 text-[11px] font-bold text-slate-800"/>
+                                    <button type="button" onclick="exportSharedScheduleOneDayCsv()"
+                                            class="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] inline-flex items-center gap-1 transition">
+                                        <span class="material-symbols-outlined text-xs">table_view</span>
+                                        <span>Xuất 1 ngày (Excel)</span>
+                                    </button>
+                                    <button type="button" onclick="printSharedScheduleOneDay()"
+                                            class="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] inline-flex items-center gap-1 transition">
+                                        <span class="material-symbols-outlined text-xs">print</span>
+                                        <span>In / PDF</span>
+                                    </button>
+                                </div>
+                                <button type="button" onclick="exportSharedScheduleCsv()"
+                                        class="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] inline-flex items-center gap-1 shadow-2xs transition">
+                                    <span class="material-symbols-outlined text-sm">download</span>
+                                    <span>Xuất cả tuần (Excel)</span>
+                                </button>
+                                <button type="button" onclick="printSharedScheduleWeek()"
+                                        class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] inline-flex items-center gap-1 shadow-2xs transition">
+                                    <span class="material-symbols-outlined text-sm">picture_as_pdf</span>
+                                    <span>In / PDF cả tuần</span>
                                 </button>
                             </div>
                         </div>
@@ -971,25 +1096,7 @@
         const searchPos = document.getElementById("sh-search-position")?.value || "ALL";
         const isFilteringBySearch = (searchName !== "" || searchPos !== "ALL");
 
-        const monday = getBaseWeekMonday();
-        const weekDays = [];
-        const dayNames = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"];
-        const todayStr = formatYmd(new Date());
-
-        for (let i = 0; i < 7; i++) {
-            const d = new Date(monday);
-            d.setDate(monday.getDate() + i);
-            const ymd = formatYmd(d);
-            weekDays.push({
-                index: i,
-                name: dayNames[i],
-                ymd: ymd,
-                dm: formatDm(d),
-                fullLabel: `${formatDm(d)}/${d.getFullYear()}`,
-                isToday: ymd === todayStr,
-                isPast: ymd < todayStr
-            });
-        }
+        const weekDays = getCurrentWeekDaysList();
 
         const rangeLabel = document.getElementById("sh-week-range-label");
         if (rangeLabel) {
@@ -1202,6 +1309,11 @@
             dayLabel = firstDate;
         }
 
+        const exportDayEl = document.getElementById("sh-export-day-input");
+        if (exportDayEl && dateYmd) {
+            exportDayEl.value = dateYmd;
+        }
+
         const filteredStaff = shiftStaff.filter(s => {
             const haystack = `${cleanStaffDisplayName(s.ten_nhan_su || "")} ${s.ma_nhan_vien || ""} ${s.so_phong || ""} ${s.ten_khoa || ""}`.toLowerCase();
             const posCode = getStaffPositionCode(s);
@@ -1356,8 +1468,546 @@
     };
 
     // =========================================================================
-    // 4. ĐĂNG KÝ ĐỔI CA, BÁO VẮNG & XUẤT CSV LỊCH TRỰC
+    // 4. ĐĂNG KÝ ĐỔI CA, BÁO VẮNG & XUẤT LỊCH TRỰC EXCEL ĐẸP / IN PDF
     // =========================================================================
+    function resolveStaffPhone(staffRecord) {
+        if (!staffRecord) return "-";
+        const direct = String(
+            staffRecord.so_dien_thoai || staffRecord.sdt || staffRecord.phone || ""
+        ).trim();
+        if (direct) return direct;
+
+        const staffList = cachedBoardData?.danh_sach_nhan_su || [];
+        const matched = staffList.find(st => {
+            if (staffRecord.ma_nhan_vien && st.ma_nhan_vien && String(st.ma_nhan_vien) === String(staffRecord.ma_nhan_vien)) {
+                return true;
+            }
+            if (staffRecord.ma_nguoi_dung && st.ma_nguoi_dung && String(st.ma_nguoi_dung) === String(staffRecord.ma_nguoi_dung)) {
+                return true;
+            }
+            if (staffRecord.email && st.email && String(st.email).toLowerCase() === String(staffRecord.email).toLowerCase()) {
+                return true;
+            }
+            return false;
+        });
+
+        const fromProfile = String(
+            matched?.so_dien_thoai || matched?.sdt || matched?.phone || ""
+        ).trim();
+        return fromProfile || "-";
+    }
+
+    function isSameShiftMember(a, b) {
+        if (!a || !b) return false;
+        if (a.ma_lich_lam && b.ma_lich_lam && String(a.ma_lich_lam) === String(b.ma_lich_lam)) {
+            return true;
+        }
+        if (a.ma_nhan_vien && b.ma_nhan_vien && String(a.ma_nhan_vien) === String(b.ma_nhan_vien)) {
+            return true;
+        }
+        const nameA = cleanStaffDisplayName(a.ten_nhan_su || a.ho_ten || "").toLowerCase();
+        const nameB = cleanStaffDisplayName(b.ten_nhan_su || b.ho_ten || "").toLowerCase();
+        return Boolean(nameA && nameB && nameA === nameB);
+    }
+
+    function getShiftLeaderRecord(rawShiftStaff) {
+        if (!Array.isArray(rawShiftStaff) || rawShiftStaff.length === 0) return null;
+        const doctors = rawShiftStaff.filter(s => classifyStaffSubTeam(s) === "TEAM_1_DOCTOR");
+        return doctors[0] || rawShiftStaff[0] || null;
+    }
+
+    function getShiftNurseLeaderRecord(rawShiftStaff) {
+        if (!Array.isArray(rawShiftStaff) || rawShiftStaff.length === 0) return null;
+        const nurses = rawShiftStaff.filter(s => classifyStaffSubTeam(s) === "TEAM_2_NURSE");
+        return nurses[0] || null;
+    }
+
+    function downloadStyledExcelFile(bodyHtml, sheetName, fileName) {
+        const excelDoc = `
+            <html xmlns:o="urn:schemas-microsoft-com:office:office"
+                  xmlns:x="urn:schemas-microsoft-com:office:excel"
+                  xmlns="http://www.w3.org/TR/REC-html40">
+            <head>
+                <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+                <style>
+                    body { font-family: Arial, sans-serif; color: #0f172a; }
+                    table { border-collapse: collapse; }
+                    br { mso-data-placement: same-cell; }
+                </style>
+                <!--[if gte mso 9]>
+                <xml>
+                    <x:ExcelWorkbook>
+                        <x:ExcelWorksheets>
+                            <x:ExcelWorksheet>
+                                <x:Name>${sheetName}</x:Name>
+                                <x:WorksheetOptions>
+                                    <x:DisplayGridlines/>
+                                    <x:Print>
+                                        <x:ValidPrinterInfo/>
+                                        <x:HorizontalResolution>600</x:HorizontalResolution>
+                                        <x:VerticalResolution>600</x:VerticalResolution>
+                                    </x:Print>
+                                </x:WorksheetOptions>
+                            </x:ExcelWorksheet>
+                        </x:ExcelWorksheets>
+                    </x:ExcelWorkbook>
+                </xml>
+                <![endif]-->
+            </head>
+            <body>
+                ${bodyHtml}
+            </body>
+            </html>
+        `;
+
+        const blob = new Blob(["\uFEFF" + excelDoc], {
+            type: "application/vnd.ms-excel;charset=utf-8;"
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = fileName;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function buildOneDayScheduleReportHtml(targetDate, dayShifts) {
+        const user = getLoggedUser();
+        const reporterName = (user && user.ho_ten) ? cleanStaffDisplayName(user.ho_ten) : "Cán bộ điều phối lịch trực";
+        const nowStr = new Date().toLocaleString("vi-VN");
+        const dayName = getVietnameseDayName(targetDate);
+        const dateLabel = formatDmyFromYmd(targetDate);
+
+        const shiftConfigs = [
+            {
+                code: "Sang",
+                title: "I. CA SÁNG (07:00 – 11:30) — KHÁM BHYT & SÀNG LỌC",
+                headerBg: "#0f766e",
+                leaderBg: "#e6fffa",
+                leaderText: "#0f766e",
+                subHeaderBg: "#ccfbf1",
+                subHeaderText: "#115e59",
+                zebraBg: "#f0fdfa"
+            },
+            {
+                code: "Chieu",
+                title: "II. CA CHIỀU (13:00 – 16:30) — CHUYÊN KHOA PHỐI HỢP",
+                headerBg: "#d97706",
+                leaderBg: "#fef9c3",
+                leaderText: "#92400e",
+                subHeaderBg: "#fef3c7",
+                subHeaderText: "#92400e",
+                zebraBg: "#fffbeb"
+            },
+            {
+                code: "Dem",
+                title: "III. CA TRỰC ĐÊM (16:30 – 07:00 HÔM SAU) — CẤP CỨU 24/7",
+                headerBg: "#e11d48",
+                leaderBg: "#ffe4e6",
+                leaderText: "#9f1239",
+                subHeaderBg: "#fecdd3",
+                subHeaderText: "#9f1239",
+                zebraBg: "#fff1f2"
+            }
+        ];
+
+        const countByShift = {
+            Sang: dayShifts.filter(s => normalizeShiftCode(s.ca_truc) === "Sang").length,
+            Chieu: dayShifts.filter(s => normalizeShiftCode(s.ca_truc) === "Chieu").length,
+            Dem: dayShifts.filter(s => normalizeShiftCode(s.ca_truc) === "Dem").length
+        };
+
+        const countDoctors = dayShifts.filter(s => classifyStaffSubTeam(s) === "TEAM_1_DOCTOR").length;
+        const countNurses = dayShifts.filter(s => classifyStaffSubTeam(s) === "TEAM_2_NURSE").length;
+        const countClsPharm = dayShifts.filter(s => classifyStaffSubTeam(s) === "TEAM_3_CLS_PHARM").length;
+        const countRecepAcc = dayShifts.filter(s => classifyStaffSubTeam(s) === "TEAM_4_RECEP_ACC").length;
+
+        const sectionsHtml = shiftConfigs.map(cfg => {
+            const rawList = dayShifts.filter(s => normalizeShiftCode(s.ca_truc) === cfg.code);
+            const shiftLeader = getShiftLeaderRecord(rawList);
+            const nurseLeader = getShiftNurseLeaderRecord(rawList);
+
+            const list = [...rawList].sort((a, b) => {
+                if (isSameShiftMember(a, shiftLeader)) return -1;
+                if (isSameShiftMember(b, shiftLeader)) return 1;
+                const teamDiff = getSubTeamSortRank(classifyStaffSubTeam(a)) - getSubTeamSortRank(classifyStaffSubTeam(b));
+                if (teamDiff !== 0) return teamDiff;
+                if (isSameShiftMember(a, nurseLeader)) return -1;
+                if (isSameShiftMember(b, nurseLeader)) return 1;
+                return String(a.so_phong || "").localeCompare(String(b.so_phong || ""));
+            });
+
+            const leaderName = shiftLeader ? cleanStaffDisplayName(shiftLeader.ten_nhan_su) : "Chưa phân công";
+            const leaderPhone = shiftLeader ? resolveStaffPhone(shiftLeader) : "-";
+            const leaderRoom = shiftLeader?.so_phong ? `Phòng ${shiftLeader.so_phong}` : "-";
+            const nurseLeaderPart = nurseLeader
+                ? `  |  <b>ĐD Trưởng ca:</b> ${escapeSchedHtml(cleanStaffDisplayName(nurseLeader.ten_nhan_su))} (SĐT: ${escapeSchedHtml(resolveStaffPhone(nurseLeader))})`
+                : "";
+
+            const leaderBannerRow = list.length > 0
+                ? `
+                    <tr style="background:${cfg.leaderBg}; color:${cfg.leaderText}; font-size:11.5px;">
+                        <td colspan="11" style="padding:7px 10px; border:1px solid #cbd5e1; text-align:left;">
+                            <b>★ TRƯỞNG CA (CHỈ HUY CA):</b>
+                            <b style="color:#0f172a;">${escapeSchedHtml(leaderName)}</b>
+                             •  <b>SĐT:</b> <span style="mso-number-format:'\@'; font-family:Consolas, monospace; font-weight:bold; color:#0f172a;">${escapeSchedHtml(leaderPhone)}</span>
+                             •  <b>Trực tại:</b> ${escapeSchedHtml(leaderRoom)}${shiftLeader?.ten_khoa ? ` (${escapeSchedHtml(shiftLeader.ten_khoa)})` : ""}${nurseLeaderPart}
+                        </td>
+                    </tr>
+                `
+                : "";
+
+            const rowsHtml = list.length === 0
+                ? `
+                    <tr>
+                        <td colspan="11" style="padding:10px; border:1px solid #cbd5e1; text-align:center; color:#64748b; font-style:italic;">
+                            Chưa có nhân sự được phân công trong ca này.
+                        </td>
+                    </tr>
+                `
+                : list.map((s, idx) => {
+                    const posCode = getStaffPositionCode(s);
+                    const teamCode = classifyStaffSubTeam(s);
+                    const isLeader = isSameShiftMember(s, shiftLeader);
+                    const isNurseLead = !isLeader && isSameShiftMember(s, nurseLeader);
+                    const phoneText = resolveStaffPhone(s);
+                    const rowBg = isLeader ? "#fef9c3" : (idx % 2 === 1 ? cfg.zebraBg : "#ffffff");
+                    const maxBnText = posCode === "BacSi" ? `${Number(s.so_luong_bn_toi_da || 30)} BN` : "-";
+
+                    const shiftRoleHtml = isLeader
+                        ? `<b style="color:#be123c;">★ TRƯỞNG CA</b><br style="mso-data-placement:same-cell;"/><span style="font-size:10px; color:#9f1239;">(Chỉ huy ca)</span>`
+                        : (isNurseLead
+                            ? `<b style="color:#b45309;">ĐD Trưởng ca</b>`
+                            : `<span style="color:#475569;">Thành viên ca</span>`);
+
+                    return `
+                        <tr style="background:${rowBg};">
+                            <td style="padding:6px 5px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${idx + 1}</td>
+                            <td style="padding:6px 5px; border:1px solid #cbd5e1; text-align:center; mso-number-format:'\@'; font-family:Consolas, monospace; color:#0f766e; font-weight:bold;">${escapeSchedHtml(s.ma_nhan_vien || "-")}</td>
+                            <td style="padding:6px 7px; border:1px solid #cbd5e1; font-weight:bold; color:#0f172a;">${escapeSchedHtml(cleanStaffDisplayName(s.ten_nhan_su))}</td>
+                            <td style="padding:6px 6px; border:1px solid #cbd5e1; text-align:center; mso-number-format:'\@'; font-family:Consolas, monospace; font-weight:bold; color:#0f172a;">${escapeSchedHtml(phoneText)}</td>
+                            <td style="padding:6px 6px; border:1px solid #cbd5e1; text-align:center; font-size:11px;">${shiftRoleHtml}</td>
+                            <td style="padding:6px 7px; border:1px solid #cbd5e1; color:#334155;">${escapeSchedHtml(getPositionLabel(posCode))}</td>
+                            <td style="padding:6px 7px; border:1px solid #cbd5e1; color:#475569; font-size:11px;">${escapeSchedHtml(getSubTeamLabel(teamCode))}</td>
+                            <td style="padding:6px 5px; border:1px solid #cbd5e1; text-align:center; mso-number-format:'\@'; font-weight:bold; color:#0369a1;">${escapeSchedHtml(s.so_phong || "-")}</td>
+                            <td style="padding:6px 7px; border:1px solid #cbd5e1;">${escapeSchedHtml(s.ten_khoa || "-")}</td>
+                            <td style="padding:6px 5px; border:1px solid #cbd5e1; text-align:center; font-weight:bold; color:#047857;">${maxBnText}</td>
+                            <td style="padding:6px 5px; border:1px solid #cbd5e1; text-align:center; color:#94a3b8;"></td>
+                        </tr>
+                    `;
+                }).join("");
+
+            return `
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; font-size:11.5px; margin-bottom:16px;">
+                    <thead>
+                        <tr>
+                            <th colspan="11" style="background:${cfg.headerBg}; color:#ffffff; padding:9px 10px; text-align:left; font-size:12.5px; border:1px solid ${cfg.headerBg};">
+                                ${cfg.title}  (${list.length} nhân sự)
+                            </th>
+                        </tr>
+                        ${leaderBannerRow}
+                        <tr style="background:${cfg.subHeaderBg}; color:${cfg.subHeaderText}; font-weight:bold; font-size:11px;">
+                            <th style="padding:7px 5px; border:1px solid #cbd5e1; width:34px; text-align:center;">STT</th>
+                            <th style="padding:7px 5px; border:1px solid #cbd5e1; width:88px; text-align:center;">Mã NV</th>
+                            <th style="padding:7px 7px; border:1px solid #cbd5e1; width:175px; text-align:left;">Họ và Tên Nhân Sự</th>
+                            <th style="padding:7px 6px; border:1px solid #cbd5e1; width:98px; text-align:center;">Số Điện Thoại</th>
+                            <th style="padding:7px 6px; border:1px solid #cbd5e1; width:96px; text-align:center;">Vai Trò Ca</th>
+                            <th style="padding:7px 7px; border:1px solid #cbd5e1; width:130px; text-align:left;">Chức Vụ / Nhiệm Vụ</th>
+                            <th style="padding:7px 7px; border:1px solid #cbd5e1; width:135px; text-align:left;">Phân Đội Tác Chiến</th>
+                            <th style="padding:7px 5px; border:1px solid #cbd5e1; width:58px; text-align:center;">Phòng</th>
+                            <th style="padding:7px 7px; border:1px solid #cbd5e1; width:135px; text-align:left;">Chuyên Khoa</th>
+                            <th style="padding:7px 5px; border:1px solid #cbd5e1; width:68px; text-align:center;">Định Mức</th>
+                            <th style="padding:7px 5px; border:1px solid #cbd5e1; width:72px; text-align:center;">Ký Nhận Ca</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rowsHtml}
+                    </tbody>
+                </table>
+            `;
+        }).join("");
+
+        return `
+            <div style="font-family: Arial, sans-serif; color: #0f172a; font-size: 12px;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:10px;">
+                    <tr>
+                        <td colspan="6" style="vertical-align:top; padding:4px 0;">
+                            <div style="font-size:11.5px; font-weight:bold; color:#334155;">SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG</div>
+                            <div style="font-size:13.5px; font-weight:800; color:#0f766e;">TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</div>
+                            <div style="font-size:10.5px; color:#64748b;">Địa chỉ: Phường Hải Châu, TP. Đà Nẵng • Cấp cứu 24/7: (0236) 3822 292</div>
+                        </td>
+                        <td colspan="5" style="vertical-align:top; text-align:right; padding:4px 0; font-size:11px; color:#334155;">
+                            <div><b>Mẫu biểu: LLV-NGAY/TTYT-HC</b></div>
+                            <div>Ngày xuất: <b>${escapeSchedHtml(nowStr)}</b></div>
+                            <div>Người xuất biểu: <b>${escapeSchedHtml(reporterName)}</b></div>
+                        </td>
+                    </tr>
+                </table>
+
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:14px;">
+                    <tr>
+                        <td colspan="11" style="text-align:center; padding:10px 6px; background:#f0fdfa; border:1px solid #99f6e4;">
+                            <div style="font-size:16px; font-weight:800; color:#0f172a; text-transform:uppercase;">
+                                BẢNG PHÂN CÔNG LỊCH LÀM VIỆC & TRỰC 3 CA — ${escapeSchedHtml(dayName.toUpperCase())}, NGÀY ${escapeSchedHtml(dateLabel)}
+                            </div>
+                            <div style="font-size:11.5px; color:#0f766e; font-weight:bold; margin-top:4px;">
+                                Tổng lượt điều động: ${dayShifts.length} NS  |  Ca Sáng: ${countByShift.Sang}  •  Ca Chiều: ${countByShift.Chieu}  •  Ca Đêm: ${countByShift.Dem}
+                                 |  (Bác sĩ: ${countDoctors} • Điều dưỡng: ${countNurses} • CLS/Dược: ${countClsPharm} • Tiếp nhận/KT: ${countRecepAcc})
+                            </div>
+                        </td>
+                    </tr>
+                </table>
+
+                ${sectionsHtml}
+
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top:16px; font-size:12px;">
+                    <tr>
+                        <td colspan="6" style="text-align:center; padding:8px; vertical-align:top;">
+                            <b>NGƯỜI LẬP BẢNG PHÂN CA</b><br/>
+                            <span style="font-size:10.5px; color:#64748b; font-style:italic;">(Ký, ghi rõ họ tên)</span><br/><br/><br/>
+                            <b style="color:#0f766e;">${escapeSchedHtml(reporterName)}</b>
+                        </td>
+                        <td colspan="5" style="text-align:center; padding:8px; vertical-align:top;">
+                            <span style="font-size:11px; font-style:italic;">Đà Nẵng, ngày ${escapeSchedHtml(dateLabel)}</span><br/>
+                            <b>BAN GIÁM ĐỐC / TRƯỞNG KHOA DUYỆT</b><br/>
+                            <span style="font-size:10.5px; color:#64748b; font-style:italic;">(Ký tên, đóng dấu)</span><br/><br/><br/>
+                            <b>TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</b>
+                        </td>
+                    </tr>
+                </table>
+            </div>
+        `;
+    }
+
+    function buildWeeklyScheduleReportHtml(weekDays, weekShifts) {
+        const user = getLoggedUser();
+        const reporterName = (user && user.ho_ten) ? cleanStaffDisplayName(user.ho_ten) : "Cán bộ điều phối lịch trực";
+        const nowStr = new Date().toLocaleString("vi-VN");
+        const rangeTitle = `${weekDays[0].fullLabel} đến ${weekDays[6].fullLabel}`;
+
+        const shiftRowsCfg = [
+            { code: "Sang",  label: "CA SÁNG",  time: "07:00 – 11:30", bg: "#f0fdfa", headBg: "#0f766e", text: "#115e59" },
+            { code: "Chieu", label: "CA CHIỀU", time: "13:00 – 16:30", bg: "#fffbeb", headBg: "#d97706", text: "#92400e" },
+            { code: "Dem",   label: "TRỰC ĐÊM", time: "16:30 – 07:00", bg: "#fff1f2", headBg: "#e11d48", text: "#9f1239" }
+        ];
+
+        // Bản đồ Trưởng ca & ĐD Trưởng ca theo từng cặp (Ngày_Ca) để đồng bộ giữa Phần I và Phần II
+        const shiftLeaderMap = {};
+        const shiftNurseLeaderMap = {};
+        weekDays.forEach(day => {
+            shiftRowsCfg.forEach(rCfg => {
+                const key = `${day.ymd}_${rCfg.code}`;
+                const rawCell = weekShifts.filter(
+                    s => String(s.ngay_lam_viec || "").substring(0, 10) === day.ymd && normalizeShiftCode(s.ca_truc) === rCfg.code
+                );
+                shiftLeaderMap[key] = getShiftLeaderRecord(rawCell);
+                shiftNurseLeaderMap[key] = getShiftNurseLeaderRecord(rawCell);
+            });
+        });
+
+        // Phần I: Bảng Ma trận 7 ngày x 3 ca trực quan (kèm Trưởng ca & SĐT từng nhân sự)
+        const matrixBodyHtml = shiftRowsCfg.map(rCfg => {
+            const dayCellsHtml = weekDays.map(day => {
+                const key = `${day.ymd}_${rCfg.code}`;
+                const leader = shiftLeaderMap[key];
+                const rawCell = weekShifts.filter(
+                    s => String(s.ngay_lam_viec || "").substring(0, 10) === day.ymd && normalizeShiftCode(s.ca_truc) === rCfg.code
+                );
+
+                if (rawCell.length === 0) {
+                    return `<td style="padding:8px; border:1px solid #cbd5e1; text-align:center; color:#94a3b8; font-style:italic; background:#f8fafc;">Chưa xếp ca</td>`;
+                }
+
+                const cellStaff = [...rawCell].sort((a, b) => {
+                    if (isSameShiftMember(a, leader)) return -1;
+                    if (isSameShiftMember(b, leader)) return 1;
+                    return getSubTeamSortRank(classifyStaffSubTeam(a)) - getSubTeamSortRank(classifyStaffSubTeam(b));
+                });
+
+                const leaderLine = leader
+                    ? `<b style="color:#be123c;">★ Trưởng ca: ${escapeSchedHtml(compactStaffName(leader.ten_nhan_su))} (${escapeSchedHtml(resolveStaffPhone(leader))})</b><br style="mso-data-placement:same-cell;"/>`
+                    : "";
+
+                const lines = cellStaff.map(s => {
+                    const pos = getStaffPositionCode(s);
+                    const tag = pos === "BacSi" ? "BS" : (pos === "DieuDuong" ? "ĐD" : (pos === "KTV" ? "KTV" : (pos === "DuocSi" ? "DS" : (pos === "KeToan" ? "KT" : "TN"))));
+                    const phone = resolveStaffPhone(s);
+                    const phonePart = phone !== "-" ? ` – ${escapeSchedHtml(phone)}` : "";
+                    const leadMark = isSameShiftMember(s, leader) ? " <b>[Trưởng ca]</b>" : "";
+                    return `• [${tag}] ${escapeSchedHtml(compactStaffName(s.ten_nhan_su))} (${escapeSchedHtml(s.so_phong)})${phonePart}${leadMark}`;
+                });
+
+                return `
+                    <td style="padding:7px 8px; border:1px solid #cbd5e1; vertical-align:top; background:${rCfg.bg}; font-size:10.5px; line-height:1.45;">
+                        <b style="color:${rCfg.text};">Tổng: ${cellStaff.length} NS</b><br style="mso-data-placement:same-cell;"/>
+                        ${leaderLine}
+                        ${lines.join('<br style="mso-data-placement:same-cell;"/>')}
+                    </td>
+                `;
+            }).join("");
+
+            return `
+                <tr>
+                    <td style="padding:8px; border:1px solid #cbd5e1; background:${rCfg.headBg}; color:#ffffff; text-align:center; vertical-align:middle; font-weight:bold; width:110px;">
+                        ${rCfg.label}<br style="mso-data-placement:same-cell;"/>
+                        <span style="font-size:10.5px; font-weight:normal;">${rCfg.time}</span>
+                    </td>
+                    ${dayCellsHtml}
+                </tr>
+            `;
+        }).join("");
+
+        // Phần II: Danh sách chi tiết sắp xếp theo Ngày -> Ca -> Trưởng ca -> Phân đội -> Phòng
+        const shiftOrder = { Sang: 1, Chieu: 2, Dem: 3 };
+        const sortedList = [...weekShifts].sort((a, b) => {
+            const dA = String(a.ngay_lam_viec || "").substring(0, 10);
+            const dB = String(b.ngay_lam_viec || "").substring(0, 10);
+            if (dA !== dB) return dA.localeCompare(dB);
+            const caA = normalizeShiftCode(a.ca_truc);
+            const caB = normalizeShiftCode(b.ca_truc);
+            const cDiff = (shiftOrder[caA] || 9) - (shiftOrder[caB] || 9);
+            if (cDiff !== 0) return cDiff;
+
+            const leader = shiftLeaderMap[`${dA}_${caA}`];
+            if (isSameShiftMember(a, leader)) return -1;
+            if (isSameShiftMember(b, leader)) return 1;
+
+            const tDiff = getSubTeamSortRank(classifyStaffSubTeam(a)) - getSubTeamSortRank(classifyStaffSubTeam(b));
+            if (tDiff !== 0) return tDiff;
+            return String(a.so_phong || "").localeCompare(String(b.so_phong || ""));
+        });
+
+        const detailRowsHtml = sortedList.map((s, idx) => {
+            const ymd = String(s.ngay_lam_viec || "").substring(0, 10);
+            const caCode = normalizeShiftCode(s.ca_truc);
+            const key = `${ymd}_${caCode}`;
+            const leader = shiftLeaderMap[key];
+            const nurseLeader = shiftNurseLeaderMap[key];
+            const isLeader = isSameShiftMember(s, leader);
+            const isNurseLead = !isLeader && isSameShiftMember(s, nurseLeader);
+
+            const posCode = getStaffPositionCode(s);
+            const phoneText = resolveStaffPhone(s);
+            const caColor = caCode === "Sang" ? "#0f766e" : (caCode === "Chieu" ? "#b45309" : "#be123c");
+            const caBg = caCode === "Sang" ? "#f0fdfa" : (caCode === "Chieu" ? "#fffbeb" : "#fff1f2");
+            const maxBnText = posCode === "BacSi" ? `${Number(s.so_luong_bn_toi_da || 30)} BN` : "-";
+            const rowBg = isLeader ? "#fef9c3" : (idx % 2 === 1 ? "#f8fafc" : "#ffffff");
+
+            const leaderShort = leader ? compactStaffName(leader.ten_nhan_su) : "-";
+            const roleCellHtml = isLeader
+                ? `<b style="color:#be123c;">★ TRƯỞNG CA</b><br style="mso-data-placement:same-cell;"/><span style="font-size:10px; color:#9f1239;">(Chỉ huy ca)</span>`
+                : (isNurseLead
+                    ? `<b style="color:#b45309;">ĐD Trưởng ca</b><br style="mso-data-placement:same-cell;"/><span style="font-size:10px; color:#64748b;">Trưởng ca: ${escapeSchedHtml(leaderShort)}</span>`
+                    : `<span style="color:#475569;">Thành viên</span><br style="mso-data-placement:same-cell;"/><span style="font-size:10px; color:#64748b;">Trưởng ca: ${escapeSchedHtml(leaderShort)}</span>`);
+
+            return `
+                <tr style="background:${rowBg};">
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${escapeSchedHtml(getVietnameseDayName(ymd))}, ${escapeSchedHtml(formatDmyFromYmd(ymd))}</td>
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; background:${caBg}; color:${caColor}; font-weight:bold;">${escapeSchedHtml(getShiftDisplayName(caCode))}</td>
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; mso-number-format:'\@'; font-family:Consolas, monospace; color:#0f766e; font-weight:bold;">${escapeSchedHtml(s.ma_nhan_vien || "-")}</td>
+                    <td style="padding:6px 8px; border:1px solid #cbd5e1; font-weight:bold; color:#0f172a;">${escapeSchedHtml(cleanStaffDisplayName(s.ten_nhan_su))}</td>
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; mso-number-format:'\@'; font-family:Consolas, monospace; font-weight:bold; color:#0f172a;">${escapeSchedHtml(phoneText)}</td>
+                    <td style="padding:6px 8px; border:1px solid #cbd5e1;">${escapeSchedHtml(getPositionLabel(posCode))}</td>
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; font-size:11px;">${roleCellHtml}</td>
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; mso-number-format:'\@'; font-weight:bold; color:#0369a1;">${escapeSchedHtml(s.so_phong || "-")}</td>
+                    <td style="padding:6px 8px; border:1px solid #cbd5e1;">${escapeSchedHtml(s.ten_khoa || "-")}</td>
+                    <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; font-weight:bold; color:#047857;">${maxBnText}</td>
+                </tr>
+            `;
+        }).join("");
+
+        return `
+            <div style="font-family: Arial, sans-serif; color: #0f172a; font-size: 12px;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:10px;">
+                    <tr>
+                        <td colspan="4" style="vertical-align:top; padding:4px 0;">
+                            <div style="font-size:11.5px; font-weight:bold; color:#334155;">SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG</div>
+                            <div style="font-size:13.5px; font-weight:800; color:#0f766e;">TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</div>
+                            <div style="font-size:10.5px; color:#64748b;">Địa chỉ: Phường Hải Châu, TP. Đà Nẵng • ĐT: (0236) 3822 292</div>
+                        </td>
+                        <td colspan="4" style="vertical-align:top; text-align:right; padding:4px 0; font-size:11px; color:#334155;">
+                            <div><b>Mẫu biểu: LLV-TUAN/TTYT-HC</b></div>
+                            <div>Ngày xuất: <b>${escapeSchedHtml(nowStr)}</b></div>
+                            <div>Người xuất biểu: <b>${escapeSchedHtml(reporterName)}</b></div>
+                        </td>
+                    </tr>
+                </table>
+
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:14px;">
+                    <tr>
+                        <td colspan="8" style="text-align:center; padding:10px 6px; background:#f0fdfa; border:1px solid #99f6e4;">
+                            <div style="font-size:16px; font-weight:800; color:#0f172a; text-transform:uppercase;">
+                                BẢNG PHÂN CÔNG LỊCH LÀM VIỆC TUẦN (${escapeSchedHtml(rangeTitle)})
+                            </div>
+                            <div style="font-size:11.5px; color:#0f766e; font-weight:bold; margin-top:3px;">
+                                Tổng lượt điều động trong tuần: ${weekShifts.length} lượt • Áp dụng 3 ca chuẩn 24/7 (Kèm Trưởng ca & Số điện thoại liên hệ)
+                            </div>
+                        </td>
+                    </tr>
+                </table>
+
+                <div style="font-size:13px; font-weight:bold; color:#0f766e; text-transform:uppercase; margin:8px 0 6px;">
+                    PHẦN I. BẢNG MA TRẬN TRỰC TUẦN (7 NGÀY × 3 CA — KÈM TRƯỞNG CA & SĐT)
+                </div>
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:18px;">
+                    <thead>
+                        <tr style="background:#0f766e; color:#ffffff; font-weight:bold;">
+                            <th style="padding:8px; border:1px solid #0f766e; width:110px; text-align:center;">CA TRỰC</th>
+                            ${weekDays.map(day => `
+                                <th style="padding:8px; border:1px solid #0f766e; width:195px; text-align:center;">
+                                    ${escapeSchedHtml(day.name)}<br style="mso-data-placement:same-cell;"/>(${escapeSchedHtml(day.dm)})
+                                </th>
+                            `).join("")}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${matrixBodyHtml}
+                    </tbody>
+                </table>
+
+                <div style="font-size:13px; font-weight:bold; color:#0f766e; text-transform:uppercase; margin:14px 0 6px;">
+                    PHẦN II. DANH SÁCH CHI TIẾT PHÂN CÔNG CA TRỰC TRONG TUẦN (${sortedList.length} LƯỢT)
+                </div>
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:18px;">
+                    <thead>
+                        <tr style="background:#0f766e; color:#ffffff; font-weight:bold;">
+                            <th style="padding:7px; border:1px solid #0f766e; width:34px; text-align:center;">STT</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:115px; text-align:center;">Ngày Trực</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:145px; text-align:center;">Ca Trực</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:88px; text-align:center;">Mã NV</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:175px; text-align:left;">Họ và Tên Nhân Sự</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:98px; text-align:center;">Số Điện Thoại</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:130px; text-align:left;">Chức Vụ</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:135px; text-align:center;">Vai Trò / Trưởng Ca</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:58px; text-align:center;">Phòng</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:145px; text-align:left;">Chuyên Khoa</th>
+                            <th style="padding:7px; border:1px solid #0f766e; width:72px; text-align:center;">Định Mức</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${detailRowsHtml}
+                    </tbody>
+                </table>
+
+                <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top:16px; font-size:12px;">
+                    <tr>
+                        <td colspan="5" style="text-align:center; padding:8px; vertical-align:top;">
+                            <b>NGƯỜI LẬP BẢNG PHÂN CA</b><br/>
+                            <span style="font-size:10.5px; color:#64748b; font-style:italic;">(Ký, ghi rõ họ tên)</span><br/><br/><br/>
+                            <b style="color:#0f766e;">${escapeSchedHtml(reporterName)}</b>
+                        </td>
+                        <td colspan="6" style="text-align:center; padding:8px; vertical-align:top;">
+                            <b>BAN GIÁM ĐỐC / PHÒNG TỔ CHỨC DUYỆT</b><br/>
+                            <span style="font-size:10.5px; color:#64748b; font-style:italic;">(Ký tên, đóng dấu)</span><br/><br/><br/>
+                            <b>TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</b>
+                        </td>
+                    </tr>
+                </table>
+            </div>
+        `;
+    }
+
     window.openSharedSwapModal = function () {
         if (!cachedBoardData) return;
         const user = getLoggedUser();
@@ -1450,31 +2100,168 @@
         window.closeSharedLeaveModal();
     };
 
+    /**
+     * Xuất lịch cả tuần đang xem sang file Excel (.xls) có ma trận 7 ngày x 3 ca + danh sách chi tiết
+     */
     window.exportSharedScheduleCsv = function () {
         if (!cachedBoardData || !cachedBoardData.lich_lam_viec_tuan) return;
-        const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-        const rows = [
-            ["Mã Lịch Làm", "Mã Nhân Viên", "Ngày Làm Việc", "Ca Trực", "Nhân Sự", "Chức Vụ", "Phòng Trực", "Chuyên Khoa", "Số BN Tối Đa"]
-        ];
-        cachedBoardData.lich_lam_viec_tuan.forEach(s => {
-            rows.push([
-                s.ma_lich_lam,
-                s.ma_nhan_vien,
-                String(s.ngay_lam_viec || "").substring(0, 10),
-                normalizeShiftCode(s.ca_truc),
-                cleanStaffDisplayName(s.ten_nhan_su),
-                getPositionLabel(getStaffPositionCode(s)),
-                s.so_phong,
-                s.ten_khoa || "",
-                s.so_luong_bn_toi_da || 35
-            ]);
+        const weekDays = getCurrentWeekDaysList();
+        const startYmd = weekDays[0].ymd;
+        const endYmd = weekDays[6].ymd;
+
+        const allShifts = (cachedBoardData.lich_lam_viec_tuan || []).map(s => ({
+            ...s,
+            ca_truc: normalizeShiftCode(s.ca_truc)
+        }));
+
+        const weekShifts = allShifts.filter(s => {
+            const sDate = String(s.ngay_lam_viec || "").substring(0, 10);
+            return sDate >= startYmd && sDate <= endYmd;
         });
-        const csvContent = "\uFEFF" + rows.map(r => r.map(esc).join(",")).join("\n");
-        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = "Lich_Phan_Ca_TTYT_Hai_Chau.csv";
-        link.click();
+
+        if (weekShifts.length === 0) {
+            showAccessLockedToast(`Không có lịch làm việc nào trong tuần ${weekDays[0].fullLabel} — ${weekDays[6].fullLabel} để xuất!`);
+            return;
+        }
+
+        const html = buildWeeklyScheduleReportHtml(weekDays, weekShifts);
+        downloadStyledExcelFile(
+            html,
+            "Lich_Truc_Tuan",
+            `Lich_Lam_Viec_Tuan_${startYmd}_den_${endYmd}.xls`
+        );
+    };
+
+    /**
+     * Xuất lịch làm việc 1 ngày sang file Excel (.xls) chia rõ 3 bảng Ca Sáng / Ca Chiều / Ca Đêm
+     */
+    window.exportSharedScheduleOneDayCsv = function () {
+        if (!cachedBoardData || !cachedBoardData.lich_lam_viec_tuan) return;
+        const targetDate = document.getElementById("sh-export-day-input")?.value || selectedRosterDate || formatYmd(new Date());
+        if (!targetDate) return;
+
+        const dayShifts = (cachedBoardData.lich_lam_viec_tuan || [])
+            .map(s => ({ ...s, ca_truc: normalizeShiftCode(s.ca_truc) }))
+            .filter(s => String(s.ngay_lam_viec || "").substring(0, 10) === targetDate);
+
+        if (dayShifts.length === 0) {
+            showAccessLockedToast(`Không có lịch làm việc nào trong ngày ${formatDmyFromYmd(targetDate)} để xuất!`);
+            return;
+        }
+
+        const html = buildOneDayScheduleReportHtml(targetDate, dayShifts);
+        downloadStyledExcelFile(
+            html,
+            `Lich_Ngay_${targetDate}`,
+            `Lich_Lam_Viec_Ngay_${targetDate}.xls`
+        );
+    };
+
+    /**
+     * In / Xuất PDF lịch làm việc 1 ngày chuẩn khổ A4 ngang
+     */
+    window.printSharedScheduleOneDay = function () {
+        if (!cachedBoardData || !cachedBoardData.lich_lam_viec_tuan) return;
+        const targetDate = document.getElementById("sh-export-day-input")?.value || selectedRosterDate || formatYmd(new Date());
+        if (!targetDate) return;
+
+        const dayShifts = (cachedBoardData.lich_lam_viec_tuan || [])
+            .map(s => ({ ...s, ca_truc: normalizeShiftCode(s.ca_truc) }))
+            .filter(s => String(s.ngay_lam_viec || "").substring(0, 10) === targetDate);
+
+        if (dayShifts.length === 0) {
+            showAccessLockedToast(`Không có lịch làm việc nào trong ngày ${formatDmyFromYmd(targetDate)} để in!`);
+            return;
+        }
+
+        const bodyHtml = buildOneDayScheduleReportHtml(targetDate, dayShifts);
+        const printWin = window.open("", "_blank", "width=1100,height=780");
+        if (!printWin) {
+            window.print();
+            return;
+        }
+
+        printWin.document.write(`
+            <!DOCTYPE html>
+            <html lang="vi">
+            <head>
+                <meta charset="utf-8"/>
+                <title>Lịch Làm Việc Ngày ${formatDmyFromYmd(targetDate)} - TTYT Phường Hải Châu</title>
+                <style>
+                    @page { size: A4 landscape; margin: 10mm; }
+                    body { margin: 0; padding: 12px; background: #fff; font-family: Arial, sans-serif; }
+                    thead { display: table-header-group; }
+                    tr { break-inside: avoid; page-break-inside: avoid; }
+                </style>
+            </head>
+            <body>
+                ${bodyHtml}
+                <script>
+                    window.onload = function() {
+                        setTimeout(function() { window.print(); }, 300);
+                    };
+                </script>
+            </body>
+            </html>
+        `);
+        printWin.document.close();
+    };
+
+    /**
+     * In / Xuất PDF lịch làm việc cả tuần chuẩn khổ A4 ngang (kèm Trưởng ca & SĐT)
+     */
+    window.printSharedScheduleWeek = function () {
+        if (!cachedBoardData || !cachedBoardData.lich_lam_viec_tuan) return;
+        const weekDays = getCurrentWeekDaysList();
+        const startYmd = weekDays[0].ymd;
+        const endYmd = weekDays[6].ymd;
+
+        const allShifts = (cachedBoardData.lich_lam_viec_tuan || []).map(s => ({
+            ...s,
+            ca_truc: normalizeShiftCode(s.ca_truc)
+        }));
+
+        const weekShifts = allShifts.filter(s => {
+            const sDate = String(s.ngay_lam_viec || "").substring(0, 10);
+            return sDate >= startYmd && sDate <= endYmd;
+        });
+
+        if (weekShifts.length === 0) {
+            showAccessLockedToast(`Không có lịch làm việc nào trong tuần ${weekDays[0].fullLabel} — ${weekDays[6].fullLabel} để in!`);
+            return;
+        }
+
+        const bodyHtml = buildWeeklyScheduleReportHtml(weekDays, weekShifts);
+        const printWin = window.open("", "_blank", "width=1200,height=800");
+        if (!printWin) {
+            window.print();
+            return;
+        }
+
+        printWin.document.write(`
+            <!DOCTYPE html>
+            <html lang="vi">
+            <head>
+                <meta charset="utf-8"/>
+                <title>Lịch Làm Việc Tuần ${weekDays[0].fullLabel} - ${weekDays[6].fullLabel} - TTYT Phường Hải Châu</title>
+                <style>
+                    @page { size: A4 landscape; margin: 10mm; }
+                    body { margin: 0; padding: 12px; background: #fff; font-family: Arial, sans-serif; }
+                    thead { display: table-header-group; }
+                    tr { break-inside: avoid; page-break-inside: avoid; }
+                </style>
+            </head>
+            <body>
+                ${bodyHtml}
+                <script>
+                    window.onload = function() {
+                        setTimeout(function() { window.print(); }, 300);
+                    };
+                </script>
+            </body>
+            </html>
+        `);
+        printWin.document.close();
     };
 
     // Khởi tạo tự động trên 4 cổng nhân sự: NVYT, Bác sĩ, Kế toán, Dược sĩ

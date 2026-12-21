@@ -68,24 +68,87 @@ class DoctorApiController extends Controller
     }
 
     /**
-     * Tìm ma_nguoi_dung (VD: ND003) từ ma_nguoi_dung hoặc ma_nhan_vien của Bác sĩ
+     * Nhận diện hồ sơ được đánh dấu ƯU TIÊN KHÁM TRƯỚC (hẹn lại từ phòng Đo sinh hiệu)
      */
-    private function resolveMaNguoiDungBacSi($idOrNv, $default = 'ND003'): string
+    private function isPriorityText(?string $text): bool
     {
-        if ($idOrNv) {
-            $val = trim((string) $idOrNv);
-            $byNd = DB::table('NGUOI_DUNG')->where('ma_nguoi_dung', $val)->value('ma_nguoi_dung');
-            if ($byNd) return $byNd;
-
-            $byNv = DB::table('NHAN_VIEN')->where('ma_nhan_vien', $val)->value('ma_nguoi_dung');
-            if ($byNv) return $byNv;
-        }
-
-        return DB::table('NGUOI_DUNG')->where('vai_tro', 'BacSi')->value('ma_nguoi_dung') ?: $default;
+        $s = mb_strtolower(trim((string) $text), 'UTF-8');
+        return str_contains($s, '[ưu tiên') || str_contains($s, 'ưu tiên khám trước');
     }
 
     /**
-     * 1. LẤY DỮ LIỆU PHÒNG KHÁM BÁC SĨ TỪ MYSQL (CÓ PHÂN QUYỀN CLS & THUỐC THEO CHUYÊN KHOA)
+     * Chuẩn hóa mã ca trực (Sang / Chieu / Dem)
+     */
+    private function normalizeShiftCode(?string $caTruc): string
+    {
+        $ca = trim((string) $caTruc);
+        if ($ca === 'Toi') return 'Chieu';
+        return in_array($ca, ['Sang', 'Chieu', 'Dem'], true) ? $ca : 'Sang';
+    }
+
+    /**
+     * Xác định ngày và ca trực hiện tại theo giờ thực tế Việt Nam
+     */
+    private function getCurrentActiveShiftInfo(): array
+    {
+        $now = Carbon::now('Asia/Ho_Chi_Minh');
+        $hm  = $now->format('H:i');
+
+        if ($hm >= '07:00' && $hm < '11:30') {
+            return ['ngay_lam_viec' => $now->format('Y-m-d'), 'ca_truc' => 'Sang', 'ten_ca_truc' => 'Ca Sáng (07:00 - 11:30)'];
+        }
+        if ($hm >= '11:30' && $hm < '16:30') {
+            return ['ngay_lam_viec' => $now->format('Y-m-d'), 'ca_truc' => 'Chieu', 'ten_ca_truc' => 'Ca Chiều (13:00 - 16:30)'];
+        }
+        $shiftDate = ($hm < '07:00') ? $now->copy()->subDay()->format('Y-m-d') : $now->format('Y-m-d');
+        return ['ngay_lam_viec' => $shiftDate, 'ca_truc' => 'Dem', 'ten_ca_truc' => 'Ca Đêm (16:30 - 07:00)'];
+    }
+
+    /**
+     * Khoảng thời gian (bắt đầu - kết thúc) tương ứng với 1 ca trực
+     */
+    private function getShiftDateTimeWindow(string $ngayLamViec, string $caTruc): array
+    {
+        $dateYmd = substr($ngayLamViec, 0, 10);
+        $code = $this->normalizeShiftCode($caTruc);
+
+        if ($code === 'Sang') {
+            return ["{$dateYmd} 07:00:00", "{$dateYmd} 11:29:59"];
+        }
+        if ($code === 'Chieu') {
+            return ["{$dateYmd} 11:30:00", "{$dateYmd} 16:29:59"];
+        }
+        $nextDay = Carbon::parse($dateYmd)->addDay()->format('Y-m-d');
+        return ["{$dateYmd} 16:30:00", "{$nextDay} 06:59:59"];
+    }
+
+    /**
+     * Đếm tổng lượt bệnh nhân đã chiếm chỗ trong 1 ca trực (lịch hẹn chưa hủy + khách trực tiếp)
+     */
+    private function calculateShiftUsage(string $maLichLam, string $maNhanVien, string $ngayLamViec, string $caTruc): array
+    {
+        $soLichHen = DB::table('LICH_HEN_KHAM')
+            ->where('ma_lich_lam', $maLichLam)
+            ->where('trang_thai_hen', '!=', 'DaHuy')
+            ->count();
+
+        [$startDt, $endDt] = $this->getShiftDateTimeWindow($ngayLamViec, $caTruc);
+
+        $soKhachTrucTiep = DB::table('HO_SO_KHAM_BENH')
+            ->where('ma_nhan_vien', $maNhanVien)
+            ->whereNull('ma_lich_hen')
+            ->whereBetween('thoi_gian_tiep_nhan', [$startDt, $endDt])
+            ->count();
+
+        return [
+            'so_lich_hen'        => $soLichHen,
+            'so_khach_truc_tiep' => $soKhachTrucTiep,
+            'so_da_nhan'         => $soLichHen + $soKhachTrucTiep,
+        ];
+    }
+
+    /**
+     * 1. LẤY DỮ LIỆU PHÒNG KHÁM BÁC SĨ TỪ MYSQL (PHÂN QUYỀN CLS, THUỐC, ĐỊNH MỨC CA & ƯU TIÊN KHÁM TRƯỚC)
      */
     public function getDashboardData(Request $request)
     {
@@ -142,6 +205,7 @@ class DoctorApiController extends Controller
 
             $queueRecords = $query
                 ->orderByRaw("FIELD(hs.trang_thai_hang_doi, 'ChoBSDocCLS', 'ChoKhamBS', 'ChoBSKham', 'ChoLamCLS', 'ChoThuTienCLS', 'ChoSinhHieu', 'HoanTat')")
+                ->orderByRaw("CASE WHEN hs.trieu_chung_lam_sang LIKE '%[ƯU TIÊN%' THEN 0 ELSE 1 END ASC")
                 ->orderBy('hs.so_thu_tu_kham', 'asc')
                 ->orderByDesc('hs.ma_ho_so_kham')
                 ->select(
@@ -176,6 +240,8 @@ class DoctorApiController extends Controller
                 ->get();
 
             foreach ($queueRecords as $rec) {
+                $rec->uu_tien = $this->isPriorityText($rec->trieu_chung_lam_sang);
+
                 $rec->cls_orders = DB::table('CHI_DINH_CAN_LAM_SANG as cd')
                     ->leftJoin('DANH_MUC_CAN_LAM_SANG as dm', 'cd.ma_dich_vu_cls', '=', 'dm.ma_dich_vu_cls')
                     ->leftJoin('PHONG as pcls', 'dm.ma_phong', '=', 'pcls.ma_phong')
@@ -220,7 +286,7 @@ class DoctorApiController extends Controller
                     $rec->prescription_items = DB::table('CHI_TIET_DON_THUOC as ct')
                         ->leftJoin('DANH_MUC_THUOC as t', 'ct.ma_thuoc', '=', 't.ma_thuoc')
                         ->where('ct.ma_don_thuoc', $donThuoc->ma_don_thuoc)
-                        ->select('ct.*', 't.ten_thuoc', 't.hoat_chat', 't.don_vi_tinh')
+                        ->select('ct.*', 't.ten_thuoc', 't.hoat_chat', 't.don_vi_tinh', 't.so_luong_ton_kho')
                         ->get();
                 } else {
                     $rec->prescription = null;
@@ -234,7 +300,6 @@ class DoctorApiController extends Controller
                 ->select('dm.*', 'p.so_phong', 'p.ten_phong')
                 ->get();
 
-            // Đọc bảng trung gian KHOA_DICH_VU_CLS để gắn danh sách chuyên khoa áp dụng cho từng dịch vụ CLS
             $hasKhoaClsMapping = false;
             $khoaClsMap = [];
             if (Schema::hasTable('KHOA_DICH_VU_CLS')) {
@@ -251,7 +316,6 @@ class DoctorApiController extends Controller
 
             $medicineCatalog = DB::table('DANH_MUC_THUOC')->orderBy('ten_thuoc', 'asc')->get();
 
-            // Đọc bảng trung gian KHOA_THUOC để gắn danh sách chuyên khoa áp dụng cho từng loại thuốc
             $hasKhoaThuocMapping = false;
             $khoaThuocMap = [];
             if (Schema::hasTable('KHOA_THUOC')) {
@@ -266,11 +330,49 @@ class DoctorApiController extends Controller
                 $med->ma_khoa_ap_dung = $khoaThuocMap[$med->ma_thuoc] ?? [];
             }
 
+            // Danh sách ca trực của Bác sĩ (kèm định mức tối đa & số bệnh nhân đã nhận)
+            $activeShiftInfo = $this->getCurrentActiveShiftInfo();
+            $myShifts = [];
+            if ($maBacSiNv) {
+                $minDate = $activeShiftInfo['ngay_lam_viec'];
+                $rawShifts = DB::table('LICH_LAM_VIEC as llv')
+                    ->leftJoin('PHONG as p', 'llv.ma_phong', '=', 'p.ma_phong')
+                    ->leftJoin('KHOA as k', 'p.ma_khoa', '=', 'k.ma_khoa')
+                    ->where('llv.ma_nhan_vien', $maBacSiNv)
+                    ->whereDate('llv.ngay_lam_viec', '>=', $minDate)
+                    ->orderBy('llv.ngay_lam_viec', 'asc')
+                    ->orderByRaw("FIELD(llv.ca_truc, 'Sang', 'Chieu', 'Toi', 'Dem')")
+                    ->select('llv.*', 'p.so_phong', 'p.ten_phong', 'k.ten_khoa')
+                    ->limit(30)
+                    ->get();
+
+                foreach ($rawShifts as $sh) {
+                    $caNorm = $this->normalizeShiftCode($sh->ca_truc);
+                    $dateYmd = substr((string) $sh->ngay_lam_viec, 0, 10);
+                    $maxSlots = max(1, (int) ($sh->so_luong_bn_toi_da ?: 30));
+                    $usage = $this->calculateShiftUsage($sh->ma_lich_lam, $maBacSiNv, $dateYmd, $caNorm);
+
+                    $sh->ca_truc = $caNorm;
+                    $sh->ngay_lam_viec = $dateYmd;
+                    $sh->so_luong_bn_toi_da = $maxSlots;
+                    $sh->so_lich_hen = $usage['so_lich_hen'];
+                    $sh->so_khach_truc_tiep = $usage['so_khach_truc_tiep'];
+                    $sh->so_da_nhan = $usage['so_da_nhan'];
+                    $sh->so_con_lai = max(0, $maxSlots - $usage['so_da_nhan']);
+                    $sh->da_kin_lich = ($usage['so_da_nhan'] >= $maxSlots);
+                    $sh->is_active_now = ($dateYmd === $activeShiftInfo['ngay_lam_viec'] && $caNorm === $activeShiftInfo['ca_truc']);
+
+                    $myShifts[] = $sh;
+                }
+            }
+
             return response()->json([
                 'status'                 => 'success',
                 'ma_bac_si_loc'          => $maBacSiNv,
                 'doctor_ma_khoa'         => $doctorMaKhoa,
                 'doctor_ten_khoa'        => $doctorTenKhoa,
+                'ca_truc_hien_tai'       => $activeShiftInfo,
+                'my_shifts'              => $myShifts,
                 'has_khoa_cls_mapping'   => $hasKhoaClsMapping,
                 'has_khoa_thuoc_mapping' => $hasKhoaThuocMapping,
                 'exam_rooms'             => $examRooms,
@@ -281,6 +383,76 @@ class DoctorApiController extends Controller
         } catch (\Throwable $e) {
             return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
         }
+    }
+
+    /**
+     * 1b. BÁC SĨ CẬP NHẬT GIỚI HẠN SỐ LƯỢNG BỆNH NHÂN TỐI ĐA TRONG 1 CA TRỰC
+     */
+    public function updateShiftCapacity(Request $request)
+    {
+        $maLichLam = trim((string) $request->input('ma_lich_lam', ''));
+        $maxSlots  = (int) $request->input('so_luong_bn_toi_da', 0);
+        $maBacSiNv = $this->resolveMaNhanVien($request->input('ma_bac_si'), '');
+
+        if ($maLichLam === '') {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Vui lòng chọn ca trực cần thiết lập giới hạn bệnh nhân!'
+            ], 400);
+        }
+
+        if ($maxSlots < 1 || $maxSlots > 200) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Số lượng bệnh nhân tối đa trong 1 ca phải nằm trong khoảng từ 1 đến 200 người!'
+            ], 400);
+        }
+
+        $shift = DB::table('LICH_LAM_VIEC')->where('ma_lich_lam', $maLichLam)->first();
+        if (!$shift) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => "Không tìm thấy lịch làm việc #{$maLichLam} trong hệ thống!"
+            ], 404);
+        }
+
+        if ($maBacSiNv !== '' && (string) $shift->ma_nhan_vien !== (string) $maBacSiNv) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Bạn chỉ được phép chỉnh sửa giới hạn bệnh nhân cho ca trực của chính mình!'
+            ], 403);
+        }
+
+        $caNorm = $this->normalizeShiftCode($shift->ca_truc);
+        $dateYmd = substr((string) $shift->ngay_lam_viec, 0, 10);
+        $usage = $this->calculateShiftUsage($shift->ma_lich_lam, $shift->ma_nhan_vien, $dateYmd, $caNorm);
+
+        if ($maxSlots < $usage['so_da_nhan']) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => "Không thể đặt tối đa {$maxSlots} bệnh nhân vì ca này hiện đã có {$usage['so_da_nhan']} bệnh nhân đăng ký/tiếp nhận (Gồm {$usage['so_lich_hen']} lịch hẹn + {$usage['so_khach_truc_tiep']} khách trực tiếp)!"
+            ], 400);
+        }
+
+        DB::table('LICH_LAM_VIEC')
+            ->where('ma_lich_lam', $maLichLam)
+            ->update($this->filterValidColumns('LICH_LAM_VIEC', [
+                'so_luong_bn_toi_da' => $maxSlots
+            ]));
+
+        $daKinLich = ($usage['so_da_nhan'] >= $maxSlots);
+
+        return response()->json([
+            'status'             => 'success',
+            'ma_lich_lam'        => $maLichLam,
+            'so_luong_bn_toi_da' => $maxSlots,
+            'so_da_nhan'         => $usage['so_da_nhan'],
+            'so_con_lai'         => max(0, $maxSlots - $usage['so_da_nhan']),
+            'da_kin_lich'        => $daKinLich,
+            'message'            => $daKinLich
+                ? "Đã cập nhật giới hạn ca #{$maLichLam} thành tối đa {$maxSlots} bệnh nhân. Hiện ca này đã đạt mức kín lịch ({$usage['so_da_nhan']}/{$maxSlots})!"
+                : "Đã cập nhật giới hạn ca #{$maLichLam} thành tối đa {$maxSlots} bệnh nhân (Hiện đã nhận {$usage['so_da_nhan']}/{$maxSlots})!"
+        ]);
     }
 
     /**
@@ -316,7 +488,6 @@ class DoctorApiController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Vui lòng chọn ít nhất 1 dịch vụ CLS hợp lệ!'], 400);
         }
 
-        // Ràng buộc nghiệp vụ: Bác sĩ chỉ được chỉ định dịch vụ CLS thuộc chuyên khoa mình (bảng KHOA_DICH_VU_CLS)
         if (Schema::hasTable('KHOA_DICH_VU_CLS') && DB::table('KHOA_DICH_VU_CLS')->exists()) {
             $docRow = DB::table('NHAN_VIEN as nv')
                 ->leftJoin('KHOA as k', 'nv.ma_khoa', '=', 'k.ma_khoa')
@@ -403,7 +574,9 @@ class DoctorApiController extends Controller
     }
 
     /**
-     * 3. BÁC SĨ KẾT LUẬN CHẨN ĐOÁN & KÊ ĐƠN THUỐC ĐIỆN TỬ (CHẶN CHỈNH SỬA KHI ĐÃ HOÀN TẤT)
+     * 3. BÁC SĨ KẾT LUẬN CHẨN ĐOÁN & KÊ ĐƠN THUỐC ĐIỆN TỬ
+     * - Thuốc đã hết kho (so_luong_ton_kho <= 0) vẫn được thêm vào đơn, nhưng ghi nhận don_gia_luc_ke = 0đ,
+     *   không cộng vào hóa đơn viện phí và tự động gắn nhắc "Thuốc hết kho - Cần mua ngoài".
      */
     public function completeExamination(Request $request)
     {
@@ -451,7 +624,6 @@ class DoctorApiController extends Controller
                 ], 400);
             }
 
-            // Ràng buộc nghiệp vụ: Bác sĩ chỉ được kê thuốc thuộc chuyên khoa mình (bảng KHOA_THUOC)
             if (is_array($medicines) && count($medicines) > 0 && Schema::hasTable('KHOA_THUOC') && DB::table('KHOA_THUOC')->exists()) {
                 $docKhoaRow = DB::table('NHAN_VIEN as nv')
                     ->leftJoin('KHOA as k', 'nv.ma_khoa', '=', 'k.ma_khoa')
@@ -489,20 +661,11 @@ class DoctorApiController extends Controller
                 }
             }
 
-            DB::table('HO_SO_KHAM_BENH')
-                ->where('ma_ho_so_kham', $maHoSo)
-                ->update($this->filterValidColumns('HO_SO_KHAM_BENH', [
-                    'ma_nhan_vien'         => $maBacSiNv,
-                    'trieu_chung_lam_sang' => trim((string) ($request->trieu_chung_lam_sang ?: $hoSo->trieu_chung_lam_sang)),
-                    'ket_luan_chan_doan'   => trim((string) $request->ket_luan_chan_doan),
-                    'huong_xu_tri'         => !empty($medicines) ? 'KeDonThuoc' : 'DieuTriNgoaiTru',
-                    'loi_dan_bac_si'       => trim((string) ($request->loi_dan_bac_si ?: 'Uống thuốc đúng chỉ dẫn sau ăn.')),
-                    'ngay_hen_tai_kham'    => $request->ngay_hen_tai_kham ?: null,
-                    'trang_thai_hang_doi'  => 'HoanTat',
-                    'thoi_gian_hoan_tat'   => Carbon::now('Asia/Ho_Chi_Minh')
-                ]));
-
+            $loiDanBacSi = trim((string) ($request->loi_dan_bac_si ?: 'Uống thuốc đúng chỉ dẫn sau ăn.'));
             $tongTienThuoc = 0;
+            $outOfStockNames = [];
+            $maDonThuoc = null;
+
             if (is_array($medicines) && count($medicines) > 0) {
                 $existingDon = DB::table('DON_THUOC')->where('ma_ho_so_kham', $maHoSo)->first();
                 if ($existingDon) {
@@ -516,7 +679,7 @@ class DoctorApiController extends Controller
                         'ma_nhan_vien'          => null,
                         'trang_thai_thanh_toan' => 'ChuaThu',
                         'trang_thai_cap_thuoc'  => 'ChoCapThuoc',
-                        'ghi_chu_don_thuoc'     => trim((string) ($request->loi_dan_bac_si ?: 'Uống sau ăn')),
+                        'ghi_chu_don_thuoc'     => $loiDanBacSi,
                         'thoi_gian_ke_don'      => Carbon::now('Asia/Ho_Chi_Minh')
                     ]));
                 }
@@ -534,15 +697,28 @@ class DoctorApiController extends Controller
                     if (!$thuocDb) continue;
 
                     $soLuong = max(1, (int) ($medItem['so_luong'] ?? 1));
-                    $donGia = (float) ($thuocDb->don_gia_thuoc ?? 0);
-                    $tongTienThuoc += ($soLuong * $donGia);
+                    $tonKhoHienTai = (int) ($thuocDb->so_luong_ton_kho ?? 0);
+                    $isOutOfStock = ($tonKhoHienTai <= 0);
+                    $lieuDung = trim((string) ($medItem['lieu_dung_huong_dan'] ?? 'Ngày uống 2 lần sau ăn'));
+
+                    if ($isOutOfStock) {
+                        $donGiaLucKe = 0;
+                        if (mb_stripos($lieuDung, 'mua ngoài', 0, 'UTF-8') === false) {
+                            $lieuDung = '[Thuốc hết kho - Cần mua ngoài] ' . $lieuDung;
+                        }
+                        $lieuDung = mb_substr($lieuDung, 0, 250, 'UTF-8');
+                        $outOfStockNames[] = $thuocDb->ten_thuoc;
+                    } else {
+                        $donGiaLucKe = (float) ($thuocDb->don_gia_thuoc ?? 0);
+                        $tongTienThuoc += ($soLuong * $donGiaLucKe);
+                    }
 
                     $rowCtdt = [
                         'ma_don_thuoc'        => $maDonThuoc,
                         'ma_thuoc'            => $thuocDb->ma_thuoc,
                         'so_luong'            => $soLuong,
-                        'lieu_dung_huong_dan' => trim((string) ($medItem['lieu_dung_huong_dan'] ?? 'Ngày uống 2 lần sau ăn')),
-                        'don_gia_luc_ke'      => $donGia
+                        'lieu_dung_huong_dan' => $lieuDung,
+                        'don_gia_luc_ke'      => $donGiaLucKe
                     ];
                     if ($ctdtPk) {
                         $rowCtdt[$ctdtPk] = $this->generateNextCode('CHI_TIET_DON_THUOC', $ctdtPk, 'CTDT', 3);
@@ -550,13 +726,43 @@ class DoctorApiController extends Controller
 
                     DB::table('CHI_TIET_DON_THUOC')->insert($this->filterValidColumns('CHI_TIET_DON_THUOC', $rowCtdt));
 
-                    DB::table('DANH_MUC_THUOC')
-                        ->where('ma_thuoc', $thuocDb->ma_thuoc)
-                        ->update($this->filterValidColumns('DANH_MUC_THUOC', [
-                            'so_luong_ton_kho' => max(0, (int) ($thuocDb->so_luong_ton_kho ?? 0) - $soLuong)
+                    if (!$isOutOfStock) {
+                        DB::table('DANH_MUC_THUOC')
+                            ->where('ma_thuoc', $thuocDb->ma_thuoc)
+                            ->update($this->filterValidColumns('DANH_MUC_THUOC', [
+                                'so_luong_ton_kho' => max(0, $tonKhoHienTai - $soLuong)
+                            ]));
+                    }
+                }
+            }
+
+            $outOfStockNames = array_values(array_unique($outOfStockNames));
+            if (!empty($outOfStockNames)) {
+                $muaNgoaiReminder = 'Lưu ý: Thuốc hết trong kho cần mua ngoài (không tính vào viện phí): ' . implode(', ', $outOfStockNames) . '.';
+                if (mb_stripos($loiDanBacSi, 'cần mua ngoài', 0, 'UTF-8') === false) {
+                    $loiDanBacSi = trim($loiDanBacSi . "\n" . $muaNgoaiReminder);
+                }
+                if ($maDonThuoc) {
+                    DB::table('DON_THUOC')
+                        ->where('ma_don_thuoc', $maDonThuoc)
+                        ->update($this->filterValidColumns('DON_THUOC', [
+                            'ghi_chu_don_thuoc' => $loiDanBacSi
                         ]));
                 }
             }
+
+            DB::table('HO_SO_KHAM_BENH')
+                ->where('ma_ho_so_kham', $maHoSo)
+                ->update($this->filterValidColumns('HO_SO_KHAM_BENH', [
+                    'ma_nhan_vien'         => $maBacSiNv,
+                    'trieu_chung_lam_sang' => trim((string) ($request->trieu_chung_lam_sang ?: $hoSo->trieu_chung_lam_sang)),
+                    'ket_luan_chan_doan'   => trim((string) $request->ket_luan_chan_doan),
+                    'huong_xu_tri'         => !empty($medicines) ? 'KeDonThuoc' : 'DieuTriNgoaiTru',
+                    'loi_dan_bac_si'       => $loiDanBacSi,
+                    'ngay_hen_tai_kham'    => $request->ngay_hen_tai_kham ?: null,
+                    'trang_thai_hang_doi'  => 'HoanTat',
+                    'thoi_gian_hoan_tat'   => Carbon::now('Asia/Ho_Chi_Minh')
+                ]));
 
             $giaKham = (float) ($hoSo->gia_kham ?: 50000);
             $tongTienGoc = $giaKham + $tongTienThuoc;
@@ -625,9 +831,14 @@ class DoctorApiController extends Controller
 
             DB::commit();
 
+            $msg = !empty($outOfStockNames)
+                ? 'Đã lưu Kết luận chẩn đoán & Kê đơn thuốc thành công! Lưu ý: Thuốc hết kho (' . implode(', ', $outOfStockNames) . ') đã được đánh dấu CẦN MUA NGOÀI và không tính vào hóa đơn viện phí.'
+                : 'Đã lưu Kết luận chẩn đoán, Kê đơn thuốc điện tử vào MySQL và hoàn tất bệnh án!';
+
             return response()->json([
-                'status'  => 'success',
-                'message' => 'Đã lưu Kết luận chẩn đoán, Kê đơn thuốc điện tử vào MySQL và hoàn tất bệnh án!'
+                'status'                 => 'success',
+                'out_of_stock_medicines' => $outOfStockNames,
+                'message'                => $msg
             ]);
         } catch (\Throwable $e) {
             DB::rollBack();
@@ -654,162 +865,6 @@ class DoctorApiController extends Controller
                 ->get();
 
             return response()->json(['status' => 'success', 'history' => $history]);
-        } catch (\Throwable $e) {
-            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 400);
-        }
-    }
-
-    /**
-     * 5. LƯU CÂU HỎI, BÁO CÁO HỘI CHẨN AI & ẢNH CLS VÀO 3 BẢNG LỊCH SỬ TIN NHẮN AI
-     */
-    public function saveAiConsultHistory(Request $request)
-    {
-        $question = trim((string) $request->input('question', ''));
-        $aiReply  = trim((string) $request->input('ai_consultation', ''));
-        $maHoSo   = trim((string) $request->input('ma_ho_so_kham', ''));
-        $tenBn    = trim((string) $request->input('ten_benh_nhan', ''));
-        $images   = $request->input('images', []);
-
-        if ($question === '' || $aiReply === '') {
-            return response()->json([
-                'status'  => 'error',
-                'message' => 'Thiếu nội dung câu hỏi hoặc báo cáo phân tích AI!'
-            ], 400);
-        }
-
-        $maNguoiDung = $this->resolveMaNguoiDungBacSi(
-            $request->input('ma_nguoi_dung') ?: $request->input('ma_bac_si')
-        );
-
-        DB::beginTransaction();
-        try {
-            $now = Carbon::now('Asia/Ho_Chi_Minh');
-            $session = null;
-
-            if ($maHoSo !== '') {
-                $session = DB::table('PHIEN_TRO_CHUYEN_AI')
-                    ->where('ma_nguoi_dung', $maNguoiDung)
-                    ->where('tieu_de_cuoc_tro_chuyen', 'like', "%#{$maHoSo}%")
-                    ->orderByDesc('thoi_gian_tao')
-                    ->first();
-            }
-
-            if ($session) {
-                $maPhienChat = $session->ma_phien_chat;
-            } else {
-                $maPhienChat = $this->generateNextCode('PHIEN_TRO_CHUYEN_AI', 'ma_phien_chat', 'PC', 3);
-                $title = $maHoSo !== ''
-                    ? mb_substr("Hội chẩn AI - Hồ sơ #{$maHoSo}" . ($tenBn !== '' ? " - {$tenBn}" : ""), 0, 150, 'UTF-8')
-                    : 'Hội chẩn AI Lâm sàng';
-
-                DB::table('PHIEN_TRO_CHUYEN_AI')->insert($this->filterValidColumns('PHIEN_TRO_CHUYEN_AI', [
-                    'ma_phien_chat'          => $maPhienChat,
-                    'ma_nguoi_dung'          => $maNguoiDung,
-                    'tieu_de_cuoc_tro_chuyen' => $title,
-                    'thoi_gian_tao'          => $now
-                ]));
-            }
-
-            // 1. Lưu câu hỏi của Bác sĩ
-            $maTinNhanBs = $this->generateNextCode('LICH_SU_TIN_NHAN_AI', 'ma_tin_nhan', 'TN', 3);
-            DB::table('LICH_SU_TIN_NHAN_AI')->insert($this->filterValidColumns('LICH_SU_TIN_NHAN_AI', [
-                'ma_tin_nhan'       => $maTinNhanBs,
-                'ma_phien_chat'     => $maPhienChat,
-                'nguoi_gui'         => 'BacSi',
-                'noi_dung_tin_nhan' => $question,
-                'thoi_gian_gui'     => $now
-            ]));
-
-            // 2. Lưu các ảnh CLS gửi kèm câu hỏi vào ANH_TIN_NHAN_AI
-            if (is_array($images) && count($images) > 0) {
-                foreach ($images as $imgSrc) {
-                    $cleanSrc = trim((string) $imgSrc);
-                    if ($cleanSrc === '') continue;
-
-                    $maAnh = $this->generateNextCode('ANH_TIN_NHAN_AI', 'ma_anh_tin_nhan', 'ATN', 3);
-                    DB::table('ANH_TIN_NHAN_AI')->insert($this->filterValidColumns('ANH_TIN_NHAN_AI', [
-                        'ma_anh_tin_nhan'   => $maAnh,
-                        'ma_tin_nhan'       => $maTinNhanBs,
-                        'duong_dan_anh'     => $cleanSrc,
-                        'thoi_gian_tai_len' => $now
-                    ]));
-                }
-            }
-
-            // 3. Lưu báo cáo phản hồi của AI
-            $maTinNhanAi = $this->generateNextCode('LICH_SU_TIN_NHAN_AI', 'ma_tin_nhan', 'TN', 3);
-            DB::table('LICH_SU_TIN_NHAN_AI')->insert($this->filterValidColumns('LICH_SU_TIN_NHAN_AI', [
-                'ma_tin_nhan'       => $maTinNhanAi,
-                'ma_phien_chat'     => $maPhienChat,
-                'nguoi_gui'         => 'AI',
-                'noi_dung_tin_nhan' => $aiReply,
-                'thoi_gian_gui'     => $now->copy()->addSecond()
-            ]));
-
-            DB::commit();
-
-            return response()->json([
-                'status'         => 'success',
-                'ma_phien_chat'  => $maPhienChat,
-                'ma_tin_nhan_bs' => $maTinNhanBs,
-                'ma_tin_nhan_ai' => $maTinNhanAi
-            ]);
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            return response()->json([
-                'status'  => 'error',
-                'message' => 'Lỗi lưu lịch sử hội chẩn AI: ' . $e->getMessage()
-            ], 400);
-        }
-    }
-
-    /**
-     * 6. TẢI LẠI LỊCH SỬ HỘI CHẨN AI THEO HỒ SƠ KHÁM TỪ MYSQL
-     */
-    public function getAiConsultHistory(Request $request)
-    {
-        try {
-            $maHoSo = trim((string) $request->query('ma_ho_so_kham', ''));
-            $maNguoiDung = $this->resolveMaNguoiDungBacSi(
-                $request->query('ma_nguoi_dung') ?: $request->query('ma_bac_si')
-            );
-
-            if ($maHoSo === '') {
-                return response()->json(['status' => 'success', 'session' => null, 'messages' => [], 'latest_ai_report' => null]);
-            }
-
-            $session = DB::table('PHIEN_TRO_CHUYEN_AI')
-                ->where('ma_nguoi_dung', $maNguoiDung)
-                ->where('tieu_de_cuoc_tro_chuyen', 'like', "%#{$maHoSo}%")
-                ->orderByDesc('thoi_gian_tao')
-                ->first();
-
-            if (!$session) {
-                return response()->json(['status' => 'success', 'session' => null, 'messages' => [], 'latest_ai_report' => null]);
-            }
-
-            $messages = DB::table('LICH_SU_TIN_NHAN_AI')
-                ->where('ma_phien_chat', $session->ma_phien_chat)
-                ->orderBy('thoi_gian_gui', 'asc')
-                ->orderBy('ma_tin_nhan', 'asc')
-                ->get();
-
-            $latestAiReport = null;
-            foreach ($messages as $msg) {
-                $msg->images = DB::table('ANH_TIN_NHAN_AI')
-                    ->where('ma_tin_nhan', $msg->ma_tin_nhan)
-                    ->get();
-                if ($msg->nguoi_gui === 'AI') {
-                    $latestAiReport = $msg->noi_dung_tin_nhan;
-                }
-            }
-
-            return response()->json([
-                'status'           => 'success',
-                'session'          => $session,
-                'messages'         => $messages,
-                'latest_ai_report' => $latestAiReport
-            ]);
         } catch (\Throwable $e) {
             return response()->json(['status' => 'error', 'message' => $e->getMessage()], 400);
         }

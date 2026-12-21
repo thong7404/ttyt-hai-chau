@@ -118,14 +118,7 @@
                     </div>
                 </div>
 
-                <!-- MENU 2: AI HỘI CHẨN -->
-                <button type="button" id="top-nav-ai" onclick="openDoctorMenu('ai')"
-                        class="px-3 py-2 rounded-xl font-bold text-xs text-slate-700 hover:bg-teal-50 hover:text-teal-700 flex items-center gap-1.5 whitespace-nowrap transition">
-                    <span class="material-symbols-outlined text-base text-emerald-600">smart_toy</span>
-                    <span>AI Hội chẩn</span>
-                </button>
-
-                <!-- MENU 3: TRA CỨU HỒ SƠ BỆNH ÁN -->
+                <!-- MENU 2: TRA CỨU HỒ SƠ BỆNH ÁN -->
                 <button type="button" id="top-nav-records" onclick="openDoctorMenu('records')"
                         class="px-3 py-2 rounded-xl font-bold text-xs text-slate-700 hover:bg-teal-50 hover:text-teal-700 flex items-center gap-1.5 whitespace-nowrap transition">
                     <span class="material-symbols-outlined text-base text-sky-600">folder_shared</span>
@@ -217,14 +210,24 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
                         <h3 class="font-heading font-bold text-base text-teal-950">Bảng Danh Sách Bệnh Nhân Khám Bệnh</h3>
-                        <p class="text-xs text-slate-500">Tra cứu theo tên, mã hồ sơ, lọc theo trạng thái khám, lọc theo ngày tiếp nhận và sắp xếp thứ tự ngày</p>
+                        <p class="text-xs text-slate-500">Tra cứu theo tên, mã hồ sơ, lọc theo trạng thái khám, lọc theo ngày tiếp nhận và sắp xếp thứ tự ngày (Bệnh nhân ưu tiên tự động lên đầu)</p>
                     </div>
-                    <button type="button" onclick="clearDoctorQueueFilters()"
-                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
-                        <span>Đặt lại bộ lọc</span>
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="setDoctorQueueToday()"
+                                class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                            <span class="material-symbols-outlined text-sm">today</span>
+                            <span>Hôm nay</span>
+                        </button>
+                        <button type="button" onclick="clearDoctorQueueFilters()"
+                                class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                            <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                            <span>Tất cả ngày</span>
+                        </button>
+                    </div>
                 </div>
+
+                <!-- Khung thiết lập định mức số lượng bệnh nhân tối đa trong 1 ca trực -->
+                <div id="doc-shift-capacity-bar" class="hidden"></div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
                     <div class="lg:col-span-4">
@@ -299,11 +302,6 @@
                                 class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold flex items-center gap-1.5 transition">
                             <span class="material-symbols-outlined text-base">history</span>
                             <span>Lịch sử khám cũ</span>
-                        </button>
-                        <button type="button" onclick="openDoctorMenu('ai')"
-                                class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-2xs transition">
-                            <span class="material-symbols-outlined text-base">smart_toy</span>
-                            <span>Hội chẩn AI ca này</span>
                         </button>
                     </div>
                 </div>
@@ -453,83 +451,13 @@
         </section>
 
         <!-- ================================================================= -->
-        <!-- VIEW 2: TRỢ LÝ AI HỘI CHẨN & PHÁC ĐỒ (CỔNG 8001)                  -->
-        <!-- ================================================================= -->
-        <section id="doc-view-ai" class="hidden space-y-6">
-            <div class="hospital-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                    <h3 class="font-heading text-base font-extrabold text-teal-950">Trợ Lý AI Hội Chẩn Hình Ảnh Cận Lâm Sàng & Gợi Ý Phác Đồ</h3>
-                    <p class="text-xs text-slate-500">Phân tích đa ảnh X-quang, Siêu âm, Xét nghiệm và kiểm tra chéo tiền sử dị ứng thuốc của bệnh nhân</p>
-                </div>
-                <button type="button" onclick="openDoctorMenu('exam-form')" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-800 font-bold text-xs">
-                    ← Quay lại Trang khám bệnh
-                </button>
-            </div>
-
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div class="lg:col-span-5 hospital-card rounded-2xl p-5 space-y-4 text-xs">
-                    <h3 class="font-heading font-bold text-base text-teal-900">1. Dữ Liệu Lâm Sàng Đưa Vào Hội Chẩn AI</h3>
-
-                    <div>
-                        <label class="font-bold text-slate-700 block mb-1">Tiền sử dị ứng / Bệnh nền của bệnh nhân:</label>
-                        <input id="ai-consult-allergy" type="text" value="Không có" class="w-full h-9 px-3 rounded-lg border-slate-300 bg-rose-50/50 font-bold text-rose-800 text-xs"/>
-                    </div>
-
-                    <div>
-                        <label class="font-bold text-slate-700 block mb-1">Danh mục thuốc hiện có trong kho (Tự động nạp từ MySQL):</label>
-                        <textarea id="ai-consult-stock-meds" rows="2" readonly class="w-full p-2.5 rounded-lg border-slate-200 bg-slate-50 text-slate-600 text-[11px]"></textarea>
-                    </div>
-
-                    <div class="space-y-2">
-                        <label class="font-bold text-slate-700 block">Hình ảnh Cận lâm sàng đã chụp của bệnh nhân (tự động nạp từ Phòng CLS):</label>
-                        <div id="ai-consult-existing-cls-images" class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-400 italic">
-                            Chưa chọn hồ sơ bệnh nhân hoặc chưa có ảnh Cận lâm sàng.
-                        </div>
-                        <div>
-                            <label class="font-semibold text-slate-600 block mb-1 text-[11px]">Tải thêm ảnh bổ sung từ máy tính (nếu cần):</label>
-                            <input id="ai-consult-files" type="file" multiple accept="image/*" class="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-teal-600/10 file:text-teal-700 file:font-bold"/>
-                        </div>
-                    </div>
-
-                    <div>
-                        <label class="font-bold text-slate-700 block mb-1">Câu hỏi hội chẩn của Bác sĩ gửi AI *</label>
-                        <textarea id="ai-consult-question" rows="4" placeholder="Nhập triệu chứng, kết quả xét nghiệm và câu hỏi hội chẩn..." class="w-full p-3 rounded-xl border-slate-300 text-xs"></textarea>
-                    </div>
-
-                    <button type="button" id="btn-run-ai-consult" onclick="submitDoctorAiConsult()"
-                            class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow flex items-center justify-center gap-2 transition">
-                        <span class="material-symbols-outlined text-lg">psychology</span>
-                        <span>GỬI AI PHÂN TÍCH CẬN LÂM SÀNG & ĐỀ XUẤT PHÁC ĐỒ</span>
-                    </button>
-                </div>
-
-                <div class="lg:col-span-7 hospital-card rounded-2xl p-6 space-y-4">
-                    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                        <h3 class="font-heading font-bold text-base text-emerald-900 flex items-center gap-2">
-                            <span class="material-symbols-outlined text-emerald-600">clinical_notes</span>
-                            <span>Báo Cáo Phân Tích Hội Chẩn Từ Bác Sĩ AI</span>
-                        </h3>
-                        <button type="button" onclick="applyAiSuggestionToExamForm()"
-                                class="px-3 py-1.5 rounded-lg bg-teal-600/10 hover:bg-teal-600 text-teal-700 hover:text-white font-bold text-xs transition">
-                            Chép lời dặn sang Phiếu khám
-                        </button>
-                    </div>
-
-                    <div id="ai-consult-result-box" class="p-4 rounded-xl bg-slate-50 border border-slate-200 min-h-[340px] text-xs leading-relaxed whitespace-pre-wrap text-slate-800">
-                        Hãy chọn một bệnh nhân đang khám và bấm nút <b>"GỬI AI PHÂN TÍCH CẬN LÂM SÀNG & ĐỀ XUẤT PHÁC ĐỒ"</b> ở cột bên trái. AI sẽ phân tích triệu chứng, kết quả CLS và gợi ý đơn thuốc an toàn dựa trên tồn kho thực tế.
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- ================================================================= -->
-        <!-- VIEW 3: TRA CỨU TẤT CẢ HỒ SƠ BỆNH ÁN CỦA BÁC SĨ ĐÓ (10 DÒNG/TRANG)-->
+        <!-- VIEW 2: TRA CỨU TẤT CẢ HỒ SƠ BỆNH ÁN CỦA BÁC SĨ ĐÓ (10 DÒNG/TRANG)-->
         <!-- ================================================================= -->
         <section id="doc-view-records" class="hidden hospital-card rounded-2xl p-6 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
                     <h3 class="font-heading text-base font-extrabold text-teal-950">Tra Cứu Hồ Sơ Bệnh Án Của Tôi</h3>
-                    <p class="text-xs text-slate-500">Tìm theo từ khóa hoặc lọc theo ngày khám để xem chi tiết và xuất file hồ sơ bệnh án (chế độ chỉ xem)</p>
+                    <p class="text-xs text-slate-500">Tìm theo từ khóa hoặc lọc theo ngày khám để xem chi tiết và xuất tổng hợp bệnh án theo ngày / tuần (Excel & PDF)</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2.5 text-xs">
                     <input id="doc-all-records-search" type="text" oninput="renderDoctorAllRecordsTable()"
@@ -537,9 +465,47 @@
                            class="h-9 w-64 px-3.5 rounded-xl border-slate-300 text-xs"/>
                     <input id="doc-all-records-date" type="date" onchange="renderDoctorAllRecordsTable()"
                            class="h-9 px-3 rounded-xl border-slate-300 text-xs"/>
+                    <button type="button" onclick="setDoctorAllRecordsToday()"
+                            class="px-3 h-9 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 font-bold transition">
+                        Hôm nay
+                    </button>
                     <button type="button" onclick="clearDoctorAllRecordsFilters()"
                             class="px-3 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700">
-                        Xóa lọc
+                        Tất cả ngày
+                    </button>
+                </div>
+            </div>
+
+            <!-- Khung xuất tổng hợp bệnh án theo 1 ngày / 1 tuần (Excel & PDF) -->
+            <div class="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <span class="font-extrabold text-teal-950 uppercase flex items-center gap-1.5">
+                        <span class="material-symbols-outlined text-base text-teal-700">file_export</span>
+                        <span>Xuất danh sách bệnh án:</span>
+                    </span>
+                    <select id="doc-export-scope" onchange="onChangeDoctorExportScope()"
+                            class="h-9 px-3 rounded-lg border-teal-300 bg-white text-xs font-bold text-teal-800">
+                        <option value="DAY">Trong 1 ngày</option>
+                        <option value="WEEK">Trong 1 tuần (Thứ 2 – Chủ Nhật)</option>
+                    </select>
+                    <input id="doc-export-ref-date" type="date" onchange="onChangeDoctorExportScope()"
+                           class="h-9 px-2.5 rounded-lg border-teal-300 bg-white text-xs font-semibold text-slate-800"/>
+                    <span id="doc-export-range-badge"
+                          class="px-3 py-1 rounded-full bg-white border border-teal-200 text-teal-800 font-bold text-[11px]">
+                        Đang tính phạm vi...
+                    </span>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="exportDoctorRecordsExcel()"
+                            class="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-2xs transition whitespace-nowrap">
+                        <span class="material-symbols-outlined text-base">table_view</span>
+                        <span>Xuất Excel (.xls)</span>
+                    </button>
+                    <button type="button" onclick="exportDoctorRecordsPdf()"
+                            class="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-2xs transition whitespace-nowrap">
+                        <span class="material-symbols-outlined text-base">picture_as_pdf</span>
+                        <span>Xuất PDF</span>
                     </button>
                 </div>
             </div>

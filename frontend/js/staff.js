@@ -4,6 +4,8 @@ const AI_OCR_BHYT_URL = "http://127.0.0.1:8001/api/ai/ocr-bhyt";
 const STAFF_PAGE_SIZE = 10;
 
 let bhytFrontFile = null;
+let bhytBackFile = null;
+let ocrDocType = "bhyt"; // 'bhyt' | 'cccd'
 let selectedClsImages = [];
 let cachedDashboardData = null;
 
@@ -19,6 +21,10 @@ let currentClsOrder = null;
 
 let staffModalCloseCallback = null;
 
+let rescheduleTargetRecord = null;
+let rescheduleDoctorShifts = [];
+let rescheduleDayFilter = "ALL";
+
 function getCurrentUser() {
     try {
         const raw = localStorage.getItem("current_user");
@@ -26,6 +32,12 @@ function getCurrentUser() {
     } catch (e) {
         return null;
     }
+}
+
+function escapeStaffHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = String(str ?? "");
+    return div.innerHTML;
 }
 
 function getInitials(name) {
@@ -46,11 +58,24 @@ function getTodayYmdStaff() {
     return `${y}-${m}-${d}`;
 }
 
+function formatDmyStaff(ymd) {
+    if (!ymd || ymd.length < 10) return ymd || "-";
+    const [y, m, d] = ymd.substring(0, 10).split("-");
+    return `${d}/${m}/${y}`;
+}
+
 function calcDaysUntilAppointment(ngayHenYmd) {
     const todayYmd = getTodayYmdStaff();
     const d1 = new Date(todayYmd + "T00:00:00");
     const d2 = new Date(ngayHenYmd + "T00:00:00");
     return Math.round((d2 - d1) / (1000 * 60 * 60 * 24));
+}
+
+function isPriorityItem(item) {
+    if (!item) return false;
+    if (Boolean(item.uu_tien)) return true;
+    const text = String(item.trieu_chung_ban_dau || item.trieu_chung_lam_sang || "").toLowerCase();
+    return text.includes("[ưu tiên") || text.includes("ưu tiên khám trước");
 }
 
 function extractVitalsDateYmd(hs) {
@@ -172,9 +197,23 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("rec-duty-shift-note")?.remove();
     document.querySelectorAll('button[onclick*="reAnnounceCurrent"]').forEach(btn => btn.remove());
 
+    const docSelect = document.getElementById("rec-ma-bac-si");
+    if (docSelect) {
+        docSelect.addEventListener("change", () => onChangeReceptionDoctor(true));
+    }
+
     ensureUnifiedVitalsLayout();
     ensureUnifiedClsLayout();
+
+    // Mặc định lọc theo ngày hiện tại cho cả 3 bảng: Tiếp nhận, Điều dưỡng (Sinh hiệu) & Cận lâm sàng
+    const todayYmd = getTodayYmdStaff();
+    ["lookup-date-input", "vt-date-input", "cls-date-input"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && !el.value) el.value = todayYmd;
+    });
+
     ensureStaffConfirmModalDOM();
+    ensureVitalsRescheduleModalDOM();
     loadStaffDashboard();
 });
 
@@ -234,17 +273,34 @@ function showReceptionSuccessModal(info, onClose = null) {
     ensureStaffConfirmModalDOM();
     staffModalCloseCallback = onClose;
 
-    document.getElementById("scm-header").className = "bg-gradient-to-r from-teal-600 to-emerald-600 text-white px-6 py-5 text-center relative";
-    document.getElementById("scm-icon-wrap").className = "w-14 h-14 rounded-full bg-white text-emerald-600 flex items-center justify-center mx-auto mb-2.5 shadow-md";
-    document.getElementById("scm-icon").textContent = "how_to_reg";
-    document.getElementById("scm-title").textContent = "Đã Xác Nhận Tiếp Nhận & Cấp Số";
-    document.getElementById("scm-subtitle").textContent = "Bệnh nhân đã được chuyển sang Danh sách Chờ đo sinh hiệu";
+    const isPriority = Boolean(info.uu_tien);
+
+    document.getElementById("scm-header").className = isPriority
+        ? "bg-gradient-to-r from-rose-600 to-amber-500 text-white px-6 py-5 text-center relative"
+        : "bg-gradient-to-r from-teal-600 to-emerald-600 text-white px-6 py-5 text-center relative";
+    document.getElementById("scm-icon-wrap").className = isPriority
+        ? "w-14 h-14 rounded-full bg-white text-rose-600 flex items-center justify-center mx-auto mb-2.5 shadow-md"
+        : "w-14 h-14 rounded-full bg-white text-emerald-600 flex items-center justify-center mx-auto mb-2.5 shadow-md";
+    document.getElementById("scm-icon").textContent = isPriority ? "priority_high" : "how_to_reg";
+    document.getElementById("scm-title").textContent = isPriority
+        ? "Đã Tiếp Nhận Bệnh Nhân Ưu Tiên Khám Trước"
+        : "Đã Xác Nhận Tiếp Nhận & Cấp Số";
+    document.getElementById("scm-subtitle").textContent = isPriority
+        ? "Hồ sơ đã được đẩy lên ĐẦU hàng chờ Đo sinh hiệu & Phòng Bác sĩ"
+        : "Bệnh nhân đã được chuyển sang Danh sách Chờ đo sinh hiệu";
 
     const isWalkIn = info.account_mode === "walkin_created" || info.account_mode === "walkin_reused";
     const accountNoteHtml = info.account_note
         ? `<tr class="${isWalkIn ? 'bg-sky-50/80' : 'bg-emerald-50/70'}">
                <th class="py-2.5 px-3.5 font-semibold ${isWalkIn ? 'text-sky-900' : 'text-emerald-900'}">Hồ sơ tài khoản</th>
-               <td class="py-2.5 px-3.5 text-xs font-semibold ${isWalkIn ? 'text-sky-800' : 'text-emerald-800'} leading-relaxed">${info.account_note}</td>
+               <td class="py-2.5 px-3.5 text-xs font-semibold ${isWalkIn ? 'text-sky-800' : 'text-emerald-800'} leading-relaxed">${escapeStaffHtml(info.account_note)}</td>
+           </tr>`
+        : "";
+
+    const priorityRowHtml = isPriority
+        ? `<tr class="bg-rose-50">
+               <th class="py-2.5 px-3.5 font-bold text-rose-800">Chế độ tiếp nhận</th>
+               <td class="py-2.5 px-3.5 font-extrabold text-rose-700">★ ƯU TIÊN KHÁM TRƯỚC (Bệnh nhân hẹn lại từ Đo sinh hiệu)</td>
            </tr>`
         : "";
 
@@ -255,11 +311,12 @@ function showReceptionSuccessModal(info, onClose = null) {
                     <tr class="bg-teal-50/70">
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600 w-2/5">Số thứ tự khám</th>
                         <td class="py-2.5 px-3.5">
-                            <span class="inline-block px-3 py-0.5 rounded-lg bg-teal-600 text-white font-extrabold text-sm">
+                            <span class="inline-block px-3 py-0.5 rounded-lg ${isPriority ? 'bg-rose-600' : 'bg-teal-600'} text-white font-extrabold text-sm">
                                 STT #${info.so_thu_tu_kham}
                             </span>
                         </td>
                     </tr>
+                    ${priorityRowHtml}
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Mã hồ sơ khám</th>
                         <td class="py-2.5 px-3.5 font-extrabold text-teal-800">
@@ -268,21 +325,21 @@ function showReceptionSuccessModal(info, onClose = null) {
                     </tr>
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Họ và tên bệnh nhân</th>
-                        <td class="py-2.5 px-3.5 font-bold text-slate-900 uppercase">${info.ho_ten || "-"}</td>
+                        <td class="py-2.5 px-3.5 font-bold text-slate-900 uppercase">${escapeStaffHtml(info.ho_ten || "-")}</td>
                     </tr>
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Số điện thoại / BHYT</th>
                         <td class="py-2.5 px-3.5 font-semibold text-slate-700">
-                            ${info.so_dien_thoai || "-"} • <span class="text-teal-700">${info.so_the_bhyt || "Không BHYT"}</span>
+                            ${escapeStaffHtml(info.so_dien_thoai || "-")} • <span class="text-teal-700">${escapeStaffHtml(info.so_the_bhyt || "Không BHYT")}</span>
                         </td>
                     </tr>
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Phòng khám đăng ký</th>
-                        <td class="py-2.5 px-3.5 font-bold text-emerald-700">${info.ten_phong_kham || "-"}</td>
+                        <td class="py-2.5 px-3.5 font-bold text-emerald-700">${escapeStaffHtml(info.ten_phong_kham || "-")}</td>
                     </tr>
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Bác sĩ phụ trách</th>
-                        <td class="py-2.5 px-3.5 font-bold text-sky-800">${info.ten_bac_si || "Bác sĩ chuyên khoa"}</td>
+                        <td class="py-2.5 px-3.5 font-bold text-sky-800">${escapeStaffHtml(info.ten_bac_si || "Bác sĩ chuyên khoa")}</td>
                     </tr>
                     ${accountNoteHtml}
                     <tr class="bg-amber-50/70">
@@ -323,18 +380,18 @@ function showVitalsSuccessModal(info, onClose = null) {
                         <tr>
                             <th class="py-2.5 px-3.5 font-semibold text-slate-600">Họ và tên bệnh nhân</th>
                             <td class="py-2.5 px-3.5 font-bold text-slate-900 uppercase">
-                                ${info.ho_ten || "-"} <span class="text-xs font-semibold text-slate-500">(Mã BN: #${info.ma_benh_nhan || "-"})</span>
+                                ${escapeStaffHtml(info.ho_ten || "-")} <span class="text-xs font-semibold text-slate-500">(Mã BN: #${info.ma_benh_nhan || "-"})</span>
                             </td>
                         </tr>
                         <tr>
                             <th class="py-2.5 px-3.5 font-semibold text-slate-600">Chuyển đến phòng</th>
                             <td class="py-2.5 px-3.5 font-bold text-emerald-700">
-                                Phòng ${info.so_phong || "P102"} (${info.ten_khoa || "Khoa Khám Bệnh"})
+                                Phòng ${escapeStaffHtml(info.so_phong || "P102")} (${escapeStaffHtml(info.ten_khoa || "Khoa Khám Bệnh")})
                             </td>
                         </tr>
                         <tr>
                             <th class="py-2.5 px-3.5 font-semibold text-slate-600">Bác sĩ khám</th>
-                            <td class="py-2.5 px-3.5 font-bold text-sky-800">${info.ten_bac_si || "Bác sĩ chuyên khoa"}</td>
+                            <td class="py-2.5 px-3.5 font-bold text-sky-800">${escapeStaffHtml(info.ten_bac_si || "Bác sĩ chuyên khoa")}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -404,16 +461,16 @@ function showClsSuccessModal(info, onClose = null) {
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Họ và tên bệnh nhân</th>
                         <td class="py-2.5 px-3.5 font-bold text-slate-900 uppercase">
-                            ${info.ho_ten || "-"} <span class="text-xs font-semibold text-slate-500">(Mã BN: #${info.ma_benh_nhan || "-"})</span>
+                            ${escapeStaffHtml(info.ho_ten || "-")} <span class="text-xs font-semibold text-slate-500">(Mã BN: #${info.ma_benh_nhan || "-"})</span>
                         </td>
                     </tr>
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Dịch vụ thực hiện</th>
-                        <td class="py-2.5 px-3.5 font-bold text-indigo-700">${info.ten_dich_vu_cls || "-"}</td>
+                        <td class="py-2.5 px-3.5 font-bold text-indigo-700">${escapeStaffHtml(info.ten_dich_vu_cls || "-")}</td>
                     </tr>
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Kết quả ghi nhận</th>
-                        <td class="py-2.5 px-3.5 font-medium text-slate-800">${info.ket_qua_cls || "-"}</td>
+                        <td class="py-2.5 px-3.5 font-medium text-slate-800">${escapeStaffHtml(info.ket_qua_cls || "-")}</td>
                     </tr>
                     <tr>
                         <th class="py-2.5 px-3.5 font-semibold text-slate-600">Hình ảnh đính kèm</th>
@@ -423,7 +480,7 @@ function showClsSuccessModal(info, onClose = null) {
                         <th class="py-2.5 px-3.5 font-semibold ${isAllDone ? 'text-emerald-900' : 'text-amber-900'}">Trạng thái hồ sơ</th>
                         <td class="py-2.5 px-3.5 font-bold ${isAllDone ? 'text-emerald-800' : 'text-amber-800'}">
                             ${isAllDone
-                                ? `Đã chuyển về Phòng ${info.phong_bac_si || "P102"} (${info.ten_phong_bac_si || "Bác sĩ đọc KQ"})`
+                                ? `Đã chuyển về Phòng ${escapeStaffHtml(info.phong_bac_si || "P102")} (${escapeStaffHtml(info.ten_phong_bac_si || "Bác sĩ đọc KQ")})`
                                 : `Còn ${info.pending_cls_count} dịch vụ CLS chưa nhập kết quả (Chưa chuyển qua Bác sĩ)`}
                         </td>
                     </tr>
@@ -463,6 +520,352 @@ function showStaffNoticeModal(title, message, isError = false, onClose = null) {
 }
 
 // =========================================================================
+// HỘP THOẠI HẸN LỊCH KHÁM ƯU TIÊN KHI BÁC SĨ BẬN (TỪ PHÒNG ĐO SINH HIỆU)
+// =========================================================================
+function ensureVitalsRescheduleModalDOM() {
+    if (document.getElementById("vitals-reschedule-modal")) return;
+
+    const modal = document.createElement("div");
+    modal.id = "vitals-reschedule-modal";
+    modal.className = "fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center p-4 overflow-y-auto";
+    modal.addEventListener("click", (e) => {
+        if (e.target === modal) closeVitalsRescheduleModal();
+    });
+
+    modal.innerHTML = `
+        <div class="bg-white rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl border border-amber-300 my-auto animate-[fadeIn_0.18s_ease-out]">
+            <div class="bg-gradient-to-r from-amber-600 to-orange-600 text-white px-6 py-4 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                    <span class="material-symbols-outlined text-2xl">event_repeat</span>
+                    <div>
+                        <h3 class="font-heading font-extrabold text-base uppercase">
+                            Bác Sĩ Bận • Hẹn Lại Lịch Khám Ưu Tiên
+                        </h3>
+                        <p class="text-[11px] text-amber-50">
+                            Chọn buổi chiều hôm nay, ngày mai hoặc ngày kia theo lịch trực thực tế của Bác sĩ
+                        </p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeVitalsRescheduleModal()"
+                        class="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition">
+                    <span class="material-symbols-outlined text-lg">close</span>
+                </button>
+            </div>
+
+            <div class="p-5 space-y-4 text-xs">
+                <div id="vrm-patient-summary" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1"></div>
+
+                <!-- Thanh chọn nhanh: Tất cả / Hôm nay / Ngày khác -->
+                <div class="space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label class="font-extrabold text-slate-800 uppercase text-[11px]">
+                            Chọn lịch trực sắp tới của Bác sĩ *:
+                        </label>
+                        <div id="vrm-day-filter-tabs" class="flex flex-wrap items-center gap-1.5"></div>
+                    </div>
+
+                    <div id="vrm-shifts-list" class="max-h-60 overflow-y-auto space-y-2 pr-1">
+                        <div class="p-6 text-center text-slate-400">Đang tải lịch làm việc sắp tới của Bác sĩ...</div>
+                    </div>
+                </div>
+
+                <div>
+                    <label for="vrm-reason-input" class="font-bold text-slate-700 block mb-1">
+                        Ghi chú / Lý do hẹn lại:
+                    </label>
+                    <input id="vrm-reason-input" type="text"
+                           value="Bác sĩ đang bận, hẹn lại lịch ưu tiên từ phòng Đo sinh hiệu"
+                           placeholder="Nhập lý do hẹn lại..."
+                           class="w-full h-9 px-3 rounded-lg border-slate-300 text-xs"/>
+                </div>
+
+                <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                    <button type="button" onclick="closeVitalsRescheduleModal()"
+                            class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">
+                        Đóng lại
+                    </button>
+                    <button type="button" id="btn-submit-vitals-reschedule" onclick="submitVitalsReschedule()"
+                            class="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs inline-flex items-center gap-1.5 shadow-md transition">
+                        <span class="material-symbols-outlined text-base">event_available</span>
+                        <span>Xác Nhận Hẹn Lại & Cấp Ưu Tiên</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+}
+
+function closeVitalsRescheduleModal() {
+    const modal = document.getElementById("vitals-reschedule-modal");
+    if (modal) {
+        modal.classList.add("hidden");
+        modal.classList.remove("flex");
+    }
+    rescheduleTargetRecord = null;
+    rescheduleDoctorShifts = [];
+}
+
+async function openVitalsRescheduleModal(maHoSoKham) {
+    const allVitals = getAllVitalsRecords();
+    const hs = allVitals.find(item => String(item.ma_ho_so_kham) === String(maHoSoKham))
+        || currentVitalsPatient;
+
+    if (!hs) {
+        showStaffNoticeModal("Không Tìm Thấy Hồ Sơ", "Vui lòng chọn một bệnh nhân đang chờ đo sinh hiệu!", true);
+        return;
+    }
+
+    if (hs.trang_thai_do !== "ChoDo") {
+        showStaffNoticeModal("Không Thể Hẹn Lại", "Chỉ có thể hẹn lại từ phòng Đo sinh hiệu đối với bệnh nhân chưa đo sinh hiệu!", true);
+        return;
+    }
+
+    ensureVitalsRescheduleModalDOM();
+    rescheduleTargetRecord = hs;
+    rescheduleDoctorShifts = [];
+    rescheduleDayFilter = "ALL";
+
+    const summaryEl = document.getElementById("vrm-patient-summary");
+    if (summaryEl) {
+        summaryEl.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-extrabold text-sm text-slate-900 uppercase">
+                    ${escapeStaffHtml(hs.ho_ten || "-")}
+                    <span class="text-teal-700 text-xs font-bold">(Mã BN: #${escapeStaffHtml(hs.ma_benh_nhan)})</span>
+                </span>
+                <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[11px]">
+                    Hồ sơ hiện tại: #${escapeStaffHtml(hs.ma_ho_so_kham)} • STT #${hs.so_thu_tu_kham || 1}
+                </span>
+            </div>
+            <div class="text-slate-600">
+                Bác sĩ phụ trách: <b class="text-sky-800">${escapeStaffHtml(hs.ten_bac_si || "Bác sĩ chuyên khoa")}</b>
+                • Phòng <b>${escapeStaffHtml(hs.so_phong || "P102")}</b> (${escapeStaffHtml(hs.ten_khoa || "")})
+            </div>
+        `;
+    }
+
+    const reasonEl = document.getElementById("vrm-reason-input");
+    if (reasonEl) {
+        reasonEl.value = "Bác sĩ đang bận, hẹn lại lịch ưu tiên từ phòng Đo sinh hiệu";
+    }
+
+    const listEl = document.getElementById("vrm-shifts-list");
+    if (listEl) {
+        listEl.innerHTML = `<div class="p-6 text-center text-slate-400">Đang tải lịch trực sắp tới của ${escapeStaffHtml(hs.ten_bac_si || "Bác sĩ")}...</div>`;
+    }
+
+    const tabsEl = document.getElementById("vrm-day-filter-tabs");
+    if (tabsEl) tabsEl.innerHTML = "";
+
+    const submitBtn = document.getElementById("btn-submit-vitals-reschedule");
+    if (submitBtn) submitBtn.disabled = true;
+
+    const modal = document.getElementById("vitals-reschedule-modal");
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+
+    const maBacSi = hs.ma_nhan_vien || "";
+    if (!maBacSi) {
+        if (listEl) {
+            listEl.innerHTML = `<div class="p-5 text-center text-rose-600 font-bold">Hồ sơ này chưa gắn mã Bác sĩ phụ trách nên không tra cứu được lịch trực!</div>`;
+        }
+        return;
+    }
+
+    try {
+        const res = await fetch(`${STAFF_API_BASE}/doctor-upcoming-shifts/${encodeURIComponent(maBacSi)}`, {
+            headers: { "Accept": "application/json" }
+        });
+        const data = await res.json();
+        if (!res.ok || data.status !== "success") {
+            if (listEl) {
+                listEl.innerHTML = `<div class="p-5 text-center text-rose-600 font-bold">${escapeStaffHtml(data.message || "Không tải được lịch trực của Bác sĩ!")}</div>`;
+            }
+            return;
+        }
+
+        rescheduleDoctorShifts = Array.isArray(data.shifts) ? data.shifts : [];
+        renderVitalsRescheduleDayTabs();
+        renderVitalsRescheduleShiftList();
+    } catch (e) {
+        if (listEl) {
+            listEl.innerHTML = `<div class="p-5 text-center text-rose-600 font-bold">Không kết nối được tới Server Laravel (Cổng 8000)!</div>`;
+        }
+    }
+}
+
+function setVitalsRescheduleDayFilter(groupKey) {
+    rescheduleDayFilter = groupKey;
+    renderVitalsRescheduleDayTabs();
+    renderVitalsRescheduleShiftList();
+}
+
+function renderVitalsRescheduleDayTabs() {
+    const tabsEl = document.getElementById("vrm-day-filter-tabs");
+    if (!tabsEl) return;
+
+    const countToday = rescheduleDoctorShifts.filter(s => Number(s.diff_days) === 0).length;
+    const countOther = rescheduleDoctorShifts.filter(s => Number(s.diff_days) >= 1).length;
+
+    const tabs = [
+        { key: "ALL", label: `Tất cả (${rescheduleDoctorShifts.length})` },
+        { key: "TODAY", label: `Hôm nay (${countToday})` },
+        { key: "OTHER", label: `Ngày khác (${countOther})` }
+    ];
+
+    tabsEl.innerHTML = tabs.map(t => {
+        const active = rescheduleDayFilter === t.key;
+        return `
+            <button type="button" onclick="setVitalsRescheduleDayFilter('${t.key}')"
+                    class="px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                        active
+                            ? "bg-amber-600 text-white shadow-2xs"
+                            : "bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-800 border border-slate-200"
+                    }">
+                ${t.label}
+            </button>
+        `;
+    }).join("");
+}
+
+function renderVitalsRescheduleShiftList() {
+    const listEl = document.getElementById("vrm-shifts-list");
+    const submitBtn = document.getElementById("btn-submit-vitals-reschedule");
+    if (!listEl) return;
+
+    const filtered = rescheduleDoctorShifts.filter(s => {
+        const d = Number(s.diff_days);
+        if (rescheduleDayFilter === "TODAY") return d === 0;
+        if (rescheduleDayFilter === "OTHER") return d >= 1;
+        return true;
+    });
+
+    if (filtered.length === 0) {
+        listEl.innerHTML = `
+            <div class="p-6 text-center rounded-xl bg-slate-50 border border-dashed border-slate-300 text-slate-500">
+                ${rescheduleDoctorShifts.length === 0
+                    ? "Bác sĩ này hiện chưa được phân công lịch trực sắp tới trong 14 ngày tới. Vui lòng liên hệ Quản trị viên phân ca!"
+                    : "Bác sĩ không có ca trực trong mốc ngày đang chọn. Hãy bấm chọn mốc ngày khác ở phía trên!"}
+            </div>
+        `;
+        if (submitBtn) submitBtn.disabled = true;
+        return;
+    }
+
+    if (submitBtn) submitBtn.disabled = false;
+
+    const firstOpenIdx = filtered.findIndex(s => !s.da_kin_lich);
+    const defaultIdx = firstOpenIdx >= 0 ? firstOpenIdx : 0;
+
+    listEl.innerHTML = filtered.map((sh, idx) => {
+        const isFull = Boolean(sh.da_kin_lich);
+        const dayBadgeCls = Number(sh.diff_days) === 0
+            ? "bg-amber-100 text-amber-900 border-amber-300"
+            : (Number(sh.diff_days) === 1
+                ? "bg-teal-100 text-teal-900 border-teal-300"
+                : (Number(sh.diff_days) === 2
+                    ? "bg-sky-100 text-sky-900 border-sky-300"
+                    : "bg-slate-100 text-slate-700 border-slate-300"));
+
+        return `
+            <label class="block p-3 rounded-xl border border-slate-200 hover:border-amber-400 has-[:checked]:border-2 has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50/60 cursor-pointer transition">
+                <div class="flex items-center justify-between gap-3">
+                    <div class="flex items-start gap-2.5">
+                        <input type="radio" name="vrm_selected_shift" value="${escapeStaffHtml(sh.ma_lich_lam)}"
+                               ${idx === defaultIdx ? "checked" : ""}
+                               class="mt-1 text-amber-600 focus:ring-amber-500"/>
+                        <div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold border ${dayBadgeCls}">
+                                    ${escapeStaffHtml(sh.nhom_ngay)}
+                                </span>
+                                <span class="font-extrabold text-slate-900">
+                                    ${escapeStaffHtml(sh.ten_ca_truc)}
+                                </span>
+                                <span class="text-slate-500 font-semibold">
+                                    • ${escapeStaffHtml(sh.thu_trong_tuan)}, ${formatDmyStaff(sh.ngay_lam_viec)}
+                                </span>
+                            </div>
+                            <div class="text-[11px] text-slate-600 mt-1">
+                                Bác sĩ: <b class="text-teal-800">${escapeStaffHtml(sh.ten_bac_si)}</b>
+                                • Phòng <b>${escapeStaffHtml(sh.so_phong)}</b> (${escapeStaffHtml(sh.ten_khoa)})
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="text-right shrink-0">
+                        <span class="px-2.5 py-1 rounded-full text-[10.5px] font-bold inline-block whitespace-nowrap ${
+                            isFull
+                                ? "bg-rose-100 text-rose-800 border border-rose-200"
+                                : "bg-emerald-100 text-emerald-800"
+                        }">
+                            ${isFull
+                                ? `Kín (${sh.so_da_nhan}/${sh.so_luong_bn_toi_da}) • Chèn ưu tiên`
+                                : `Còn ${sh.so_con_lai}/${sh.so_luong_bn_toi_da} suất`}
+                        </span>
+                    </div>
+                </div>
+            </label>
+        `;
+    }).join("");
+}
+
+async function submitVitalsReschedule() {
+    if (!rescheduleTargetRecord) return;
+    const selectedRadio = document.querySelector('input[name="vrm_selected_shift"]:checked');
+    if (!selectedRadio || !selectedRadio.value) {
+        showStaffNoticeModal("Chưa Chọn Ca Trực", "Vui lòng chọn 1 ca trực sắp tới của Bác sĩ để hẹn lại!", true);
+        return;
+    }
+
+    const maHoSo = rescheduleTargetRecord.ma_ho_so_kham;
+    const maLichLam = selectedRadio.value;
+    const lyDo = (document.getElementById("vrm-reason-input")?.value || "").trim()
+        || "Bác sĩ đang bận, hẹn lại lịch ưu tiên từ phòng Đo sinh hiệu";
+
+    const btn = document.getElementById("btn-submit-vitals-reschedule");
+    if (btn) btn.disabled = true;
+
+    try {
+        const res = await fetch(`${STAFF_API_BASE}/reschedule-from-vitals`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({
+                ma_ho_so_kham: maHoSo,
+                ma_lich_lam: maLichLam,
+                ly_do: lyDo
+            })
+        });
+        const data = await res.json();
+        if (!res.ok || data.status === "error") {
+            showStaffNoticeModal("Không Thể Hẹn Lịch Lại", data.message || "Lỗi khi hẹn lịch lại cho bệnh nhân!", true);
+            return;
+        }
+
+        if (currentVitalsPatient && String(currentVitalsPatient.ma_ho_so_kham) === String(maHoSo)) {
+            currentVitalsPatient = null;
+        }
+
+        closeVitalsRescheduleModal();
+        await loadStaffDashboard();
+
+        showStaffNoticeModal(
+            "Đã Hẹn Lịch Khám Ưu Tiên",
+            data.message,
+            false,
+            () => {
+                openStaffMenu("vitals-queue");
+            }
+        );
+    } catch (e) {
+        showStaffNoticeModal("Lỗi Kết Nối", "Không kết nối được tới Server Laravel (Cổng 8000)!", true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+// =========================================================================
 // CHUẨN HÓA GIAO DIỆN BẢNG (TABLE) CHO SINH HIỆU & CẬN LÂM SÀNG
 // =========================================================================
 function ensureUnifiedVitalsLayout() {
@@ -470,17 +873,26 @@ function ensureUnifiedVitalsLayout() {
 
     const queueSubview = document.getElementById("vitals-subview-queue");
     if (queueSubview && !document.getElementById("vitals-table-tbody")) {
+        const todayYmd = getTodayYmdStaff();
         queueSubview.className = "hospital-card rounded-2xl p-6 space-y-4";
         queueSubview.innerHTML = `
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                 <div>
                     <h3 class="font-heading font-bold text-base text-teal-950">Bảng Danh Sách Bệnh Nhân Đo Chỉ Số Sinh Hiệu</h3>
-                    <p class="text-xs text-slate-500">Tra cứu theo tên, mã hồ sơ, lọc theo chuyên khoa, trạng thái đo, ngày tiếp nhận và sắp xếp thứ tự ngày</p>
+                    <p class="text-xs text-slate-500">Tra cứu theo tên, mã hồ sơ, lọc theo chuyên khoa, trạng thái đo, ngày tiếp nhận hoặc hẹn lại ưu tiên khi Bác sĩ bận</p>
                 </div>
-                <button type="button" onclick="clearVitalsFilters()"
-                        class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                    <span>Đặt lại bộ lọc</span>
-                </button>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="setVitalsToday()"
+                            class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                        <span class="material-symbols-outlined text-sm">today</span>
+                        <span>Hôm nay</span>
+                    </button>
+                    <button type="button" onclick="clearVitalsFilters()"
+                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                        <span>Tất cả ngày</span>
+                    </button>
+                </div>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
@@ -511,7 +923,7 @@ function ensureUnifiedVitalsLayout() {
 
                 <div class="lg:col-span-2">
                     <label class="font-bold text-slate-700 block mb-1">Lọc theo Ngày khám</label>
-                    <input id="vt-date-input" type="date" onchange="renderVitalsListsAndTable()"
+                    <input id="vt-date-input" type="date" value="${todayYmd}" onchange="renderVitalsListsAndTable()"
                            class="w-full h-9 px-2.5 rounded-lg border-slate-300 bg-white text-xs"/>
                 </div>
 
@@ -558,6 +970,7 @@ function ensureUnifiedClsLayout() {
 
     const clsQueueSubview = document.getElementById("cls-subview-queue");
     if (clsQueueSubview && !document.getElementById("cls-table-tbody")) {
+        const todayYmd = getTodayYmdStaff();
         clsQueueSubview.className = "hospital-card rounded-2xl p-6 space-y-4";
         clsQueueSubview.innerHTML = `
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -565,10 +978,18 @@ function ensureUnifiedClsLayout() {
                     <h3 class="font-heading font-bold text-base text-teal-950">Bảng Danh Sách Chỉ Định Cận Lâm Sàng</h3>
                     <p class="text-xs text-slate-500">Tra cứu theo tên, mã chỉ định, lọc theo loại dịch vụ CLS, trạng thái thực hiện, ngày và sắp xếp thứ tự</p>
                 </div>
-                <button type="button" onclick="clearClsFilters()"
-                        class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                    <span>Đặt lại bộ lọc</span>
-                </button>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="setClsToday()"
+                            class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                        <span class="material-symbols-outlined text-sm">today</span>
+                        <span>Hôm nay</span>
+                    </button>
+                    <button type="button" onclick="clearClsFilters()"
+                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                        <span>Tất cả ngày</span>
+                    </button>
+                </div>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
@@ -600,7 +1021,7 @@ function ensureUnifiedClsLayout() {
 
                 <div class="lg:col-span-2">
                     <label class="font-bold text-slate-700 block mb-1">Lọc theo Ngày</label>
-                    <input id="cls-date-input" type="date" onchange="renderClsQueuesByPayment()"
+                    <input id="cls-date-input" type="date" value="${todayYmd}" onchange="renderClsQueuesByPayment()"
                            class="w-full h-9 px-2.5 rounded-lg border-slate-300 bg-white text-xs"/>
                 </div>
 
@@ -773,13 +1194,15 @@ function getAllVitalsRecords() {
             const isWaiting = (r.trang_thai_hang_doi === "ChoSinhHieu" && !r.ma_sinh_hieu);
             return {
                 ...r,
-                trang_thai_do: r.trang_thai_do || (isWaiting ? "ChoDo" : "DaDo")
+                trang_thai_do: r.trang_thai_do || (isWaiting ? "ChoDo" : "DaDo"),
+                uu_tien: isPriorityItem(r)
             };
         });
     }
     return (cachedDashboardData.hang_doi_sinh_hieu || []).map(r => ({
         ...r,
-        trang_thai_do: "ChoDo"
+        trang_thai_do: "ChoDo",
+        uu_tien: isPriorityItem(r)
     }));
 }
 
@@ -798,9 +1221,18 @@ async function loadStaffDashboard() {
         ensureUnifiedVitalsLayout();
         ensureUnifiedClsLayout();
 
+        const todayYmd = getTodayYmdStaff();
         const waitingBookings = (data.lich_hen_cho || [])
             .filter(b => b.trang_thai_hen === "ChoTiepNhan")
-            .sort((a, b) => String(a.ngay_hen_kham || "").localeCompare(String(b.ngay_hen_kham || "")));
+            .sort((a, b) => {
+                const dateA = String(a.ngay_hen_kham || "").substring(0, 10);
+                const dateB = String(b.ngay_hen_kham || "").substring(0, 10);
+                const rankA = (dateA <= todayYmd && isPriorityItem(a)) ? 0 : (dateA <= todayYmd ? 1 : (isPriorityItem(a) ? 2 : 3));
+                const rankB = (dateB <= todayYmd && isPriorityItem(b)) ? 0 : (dateB <= todayYmd ? 1 : (isPriorityItem(b) ? 2 : 3));
+                if (rankA !== rankB) return rankA - rankB;
+                if (dateA !== dateB) return dateA.localeCompare(dateB);
+                return String(a.ma_lich_hen || "").localeCompare(String(b.ma_lich_hen || ""));
+            });
 
         const allVitals = getAllVitalsRecords();
         const waitingVitalsCount = allVitals.filter(v => v.trang_thai_do === "ChoDo").length;
@@ -833,14 +1265,71 @@ async function loadStaffDashboard() {
     }
 }
 
-/**
- * Đã bỏ khung dòng ghi chú "Đang lọc theo lịch làm việc..." theo yêu cầu
- */
 function ensureReceptionDutyStatusNote() {
     document.getElementById("rec-duty-shift-note")?.remove();
 }
 
-function setReceptionSubmitAvailability(canSubmit) {
+function getSelectedDutyDoctorObject() {
+    const roomSelect = document.getElementById("rec-ma-phong-kham");
+    const docSelect = document.getElementById("rec-ma-bac-si");
+    if (!roomSelect || !docSelect || !cachedDashboardData) return null;
+
+    const selectedRoomId = roomSelect.value;
+    const selectedDocId = docSelect.value;
+    const activeDutyDoctors = Array.isArray(cachedDashboardData.lich_truc_bac_si_hien_tai)
+        ? cachedDashboardData.lich_truc_bac_si_hien_tai
+        : [];
+
+    return activeDutyDoctors.find(
+        d => String(d.ma_phong) === String(selectedRoomId) && String(d.ma_nhan_vien) === String(selectedDocId)
+    ) || null;
+}
+
+function isDutyDoctorFull(doc) {
+    if (!doc) return false;
+    const maxSlots = Math.max(1, Number(doc.so_luong_bn_toi_da || 30));
+    const usedSlots = Number(doc.so_da_nhan || 0);
+    return Boolean(doc.da_kin_lich) || (doc.so_da_nhan !== undefined && usedSlots >= maxSlots);
+}
+
+function renderReceptionDoctorCapacityNote(doc, isWalkIn) {
+    const docSelect = document.getElementById("rec-ma-bac-si");
+    if (!docSelect || !docSelect.parentElement) return;
+
+    let noteEl = document.getElementById("rec-doctor-capacity-note");
+    if (!noteEl) {
+        noteEl = document.createElement("div");
+        noteEl.id = "rec-doctor-capacity-note";
+        docSelect.insertAdjacentElement("afterend", noteEl);
+    }
+
+    if (!doc) {
+        noteEl.className = "hidden";
+        noteEl.innerHTML = "";
+        return;
+    }
+
+    const maxSlots = Math.max(1, Number(doc.so_luong_bn_toi_da || 30));
+    const usedSlots = Number(doc.so_da_nhan || 0);
+    const bookedCount = Number(doc.so_lich_hen || 0);
+    const walkInCount = Number(doc.so_khach_truc_tiep || 0);
+    const isFull = isDutyDoctorFull(doc);
+
+    if (isFull && isWalkIn) {
+        noteEl.className = "mt-1.5 p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-[11px] font-bold leading-relaxed flex items-start gap-1.5";
+        noteEl.innerHTML = `
+            <span class="material-symbols-outlined text-base text-rose-600 shrink-0 mt-0.5">block</span>
+            <span>
+                ${doc.ho_ten} (Phòng ${doc.so_phong}) <b>đã kín lịch / đủ lượt khám tối đa (${usedSlots}/${maxSlots} bệnh nhân</b>: ${bookedCount} lịch hẹn + ${walkInCount} trực tiếp). Không thể tiếp nhận thêm khách trực tiếp, vui lòng chọn bác sĩ khác hoặc hẹn sang ca sau!
+            </span>
+        `;
+    } else {
+        noteEl.className = "hidden";
+        noteEl.innerHTML = "";
+    }
+}
+
+function setReceptionSubmitAvailability(canSubmit, blockReason = "NO_DUTY", docObj = null) {
     const submitBtn = document.querySelector('#staff-reception-form button[type="submit"]');
     if (!submitBtn) return;
 
@@ -850,6 +1339,14 @@ function setReceptionSubmitAvailability(canSubmit) {
         submitBtn.innerHTML = `
             <span class="material-symbols-outlined text-lg">confirmation_number</span>
             <span>XÁC NHẬN TIẾP NHẬN & CẤP SỐ THỨ TỰ KHÁM SÀNG LỌC</span>
+        `;
+    } else if (blockReason === "FULL") {
+        const used = docObj ? Number(docObj.so_da_nhan || 0) : 0;
+        const max = docObj ? Math.max(1, Number(docObj.so_luong_bn_toi_da || 30)) : 30;
+        submitBtn.className = "w-full py-3.5 rounded-xl bg-rose-100 text-rose-700 border border-rose-300 font-extrabold text-xs flex items-center justify-center gap-2 cursor-not-allowed";
+        submitBtn.innerHTML = `
+            <span class="material-symbols-outlined text-lg">person_off</span>
+            <span>BÁC SĨ ĐÃ KÍN LỊCH (${used}/${max}) — VUI LÒNG CHỌN BÁC SĨ KHÁC HOẶC CA SAU</span>
         `;
     } else {
         submitBtn.className = "w-full py-3.5 rounded-xl bg-slate-300 text-slate-600 font-extrabold text-xs flex items-center justify-center gap-2 cursor-not-allowed";
@@ -875,23 +1372,26 @@ function renderExamRoomsSelect(activeRooms, shiftInfo = null) {
             docSelect.innerHTML = `<option value="">-- Không có bác sĩ trực --</option>`;
             docSelect.disabled = true;
         }
-        setReceptionSubmitAvailability(false);
+        renderReceptionDoctorCapacityNote(null, true);
+        setReceptionSubmitAvailability(false, "NO_DUTY");
         return;
     }
 
     const previousVal = select.value;
     select.disabled = false;
-    select.innerHTML = rooms.map(r => `
-        <option value="${r.ma_phong}" data-ma-khoa="${r.ma_khoa || ''}">
-            Phòng ${r.so_phong} - ${r.ten_phong} (${r.ten_khoa} • Giá khám: ${Number(r.gia_kham || 0).toLocaleString("vi-VN")}đ)
-        </option>
-    `).join("");
+    select.innerHTML = rooms.map(r => {
+        const roomFullTag = r.da_kin_lich ? " • [ĐÃ KÍN LỊCH]" : "";
+        return `
+            <option value="${r.ma_phong}" data-ma-khoa="${r.ma_khoa || ''}">
+                Phòng ${r.so_phong} - ${r.ten_phong} (${r.ten_khoa} • Giá khám: ${Number(r.gia_kham || 0).toLocaleString("vi-VN")}đ)${roomFullTag}
+            </option>
+        `;
+    }).join("");
 
     if (previousVal && rooms.some(r => String(r.ma_phong) === String(previousVal))) {
         select.value = previousVal;
     }
 
-    setReceptionSubmitAvailability(true);
     onChangeReceptionRoom();
 }
 
@@ -908,7 +1408,8 @@ function onChangeReceptionRoom(preferredDoctorId = null) {
     if (!selectedRoomId) {
         docSelect.innerHTML = `<option value="">-- Không có bác sĩ trực --</option>`;
         docSelect.disabled = true;
-        setReceptionSubmitAvailability(false);
+        renderReceptionDoctorCapacityNote(null, true);
+        setReceptionSubmitAvailability(false, "NO_DUTY");
         return;
     }
 
@@ -917,16 +1418,24 @@ function onChangeReceptionRoom(preferredDoctorId = null) {
     if (dutyDocsInRoom.length === 0) {
         docSelect.innerHTML = `<option value="">-- Không có bác sĩ trực phòng này (Đợi ngày mai) --</option>`;
         docSelect.disabled = true;
-        setReceptionSubmitAvailability(false);
+        renderReceptionDoctorCapacityNote(null, true);
+        setReceptionSubmitAvailability(false, "NO_DUTY");
         return;
     }
 
     docSelect.disabled = false;
-    docSelect.innerHTML = dutyDocsInRoom.map(d => `
-        <option value="${d.ma_nhan_vien}">
-            ${d.ho_ten} (${d.ten_khoa || 'Bác sĩ trực'})
-        </option>
-    `).join("");
+    docSelect.innerHTML = dutyDocsInRoom.map(d => {
+        const isFull = isDutyDoctorFull(d);
+        const fullTag = isFull ? " — ĐÃ KÍN LỊCH" : "";
+
+        return `
+            <option value="${d.ma_nhan_vien}" data-full="${isFull ? '1' : '0'}">
+                ${d.ho_ten} (${d.ten_khoa || 'Bác sĩ trực'})${fullTag}
+            </option>
+        `;
+    }).join("");
+
+    const isWalkIn = !(document.getElementById("rec-ma-lich-hen")?.value || "").trim();
 
     if (preferredDoctorId) {
         const matched = dutyDocsInRoom.find(
@@ -935,6 +1444,40 @@ function onChangeReceptionRoom(preferredDoctorId = null) {
         if (matched) {
             docSelect.value = matched.ma_nhan_vien;
         }
+    } else if (isWalkIn) {
+        const firstAvailable = dutyDocsInRoom.find(d => !isDutyDoctorFull(d));
+        if (firstAvailable) {
+            docSelect.value = firstAvailable.ma_nhan_vien;
+        }
+    }
+
+    onChangeReceptionDoctor(false);
+}
+
+function onChangeReceptionDoctor(showModalIfFull = false) {
+    const isWalkIn = !(document.getElementById("rec-ma-lich-hen")?.value || "").trim();
+    const doc = getSelectedDutyDoctorObject();
+
+    renderReceptionDoctorCapacityNote(doc, isWalkIn);
+
+    if (!doc) {
+        setReceptionSubmitAvailability(false, "NO_DUTY");
+        return;
+    }
+
+    if (isWalkIn && isDutyDoctorFull(doc)) {
+        setReceptionSubmitAvailability(false, "FULL", doc);
+        if (showModalIfFull) {
+            const maxSlots = Math.max(1, Number(doc.so_luong_bn_toi_da || 30));
+            const usedSlots = Number(doc.so_da_nhan || 0);
+            const caInfo = cachedDashboardData?.ca_truc_hien_tai?.ten_ca_truc || "ca trực hiện tại";
+            showStaffNoticeModal(
+                "Bác Sĩ Đã Kín Lịch",
+                `${doc.ho_ten} (Phòng ${doc.so_phong}) đã đủ lượt người khám tối đa (${usedSlots}/${maxSlots} bệnh nhân) trong ${caInfo}. Không thể tiếp nhận thêm khách trực tiếp, vui lòng chọn bác sĩ khác hoặc hẹn bệnh nhân sang ca sau!`,
+                true
+            );
+        }
+        return;
     }
 
     setReceptionSubmitAvailability(true);
@@ -1003,39 +1546,217 @@ function onLookupDeptFilterChange() {
 }
 
 // =========================================================================
-// 2. QUÉT THẺ BHYT MẶT TRƯỚC (AI OCR) & TRA CỨU LỊCH HẸN (10 DÒNG / TRANG)
+// 2. QUÉT 2 MẶT THẺ BHYT / CCCD (AI OCR) & TRA CỨU LỊCH HẸN (10 DÒNG / TRANG)
 // =========================================================================
+function normalizeOcrDateToYmd(raw) {
+    if (!raw) return "";
+    const s = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.substring(0, 10);
+    const m = s.match(/(\d{1,2})[\/\-.\s](\d{1,2})[\/\-.\s](\d{4})/);
+    if (m) {
+        const dd = m[1].padStart(2, "0");
+        const mm = m[2].padStart(2, "0");
+        const yyyy = m[3];
+        return `${yyyy}-${mm}-${dd}`;
+    }
+    return "";
+}
+
+function normalizeOcrGender(raw) {
+    if (!raw) return "";
+    const g = String(raw).trim().toLowerCase();
+    if (g.includes("nữ") || g === "nu" || g === "female" || g === "f") return "Nu";
+    if (g.includes("nam") || g === "male" || g === "m") return "Nam";
+    return "Khac";
+}
+
+function getOcrDocLabel() {
+    return ocrDocType === "cccd" ? "CCCD" : "Thẻ BHYT";
+}
+
+function setOcrDocType(type) {
+    ocrDocType = type === "cccd" ? "cccd" : "bhyt";
+
+    const tabBhyt = document.getElementById("ocr-tab-bhyt");
+    const tabCccd = document.getElementById("ocr-tab-cccd");
+    const frontTitle = document.getElementById("ocr-front-title");
+    const backTitle = document.getElementById("ocr-back-title");
+    const btnText = document.getElementById("btn-run-ocr-text");
+
+    const activeBhytCls = "py-2 px-3 rounded-lg bg-teal-600 text-white font-extrabold flex items-center justify-center gap-1.5 shadow-2xs transition";
+    const activeCccdCls = "py-2 px-3 rounded-lg bg-sky-600 text-white font-extrabold flex items-center justify-center gap-1.5 shadow-2xs transition";
+    const idleCls = "py-2 px-3 rounded-lg text-slate-600 hover:text-teal-700 hover:bg-white font-bold flex items-center justify-center gap-1.5 transition";
+
+    if (tabBhyt && tabCccd) {
+        if (ocrDocType === "bhyt") {
+            tabBhyt.className = activeBhytCls;
+            tabCccd.className = idleCls;
+        } else {
+            tabBhyt.className = idleCls;
+            tabCccd.className = activeCccdCls;
+        }
+    }
+
+    if (frontTitle) {
+        frontTitle.textContent = ocrDocType === "cccd" ? "Mặt Trước CCCD *" : "Mặt Trước Thẻ BHYT *";
+    }
+    if (backTitle) {
+        backTitle.textContent = ocrDocType === "cccd" ? "Mặt Sau CCCD (Quê/Nơi cấp)" : "Mặt Sau Thẻ BHYT";
+    }
+    if (btnText) {
+        btnText.textContent = ocrDocType === "cccd"
+            ? "AI QUÉT 2 MẶT CCCD & TỰ ĐỘNG ĐIỀN FORM"
+            : "AI QUÉT 2 MẶT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM";
+    }
+
+    updateOcrStatusHint();
+}
+
+function updateOcrStatusHint() {
+    const statusMsg = document.getElementById("ocr-status-msg");
+    if (!statusMsg) return;
+
+    const docLabel = getOcrDocLabel();
+    if (bhytFrontFile && bhytBackFile) {
+        statusMsg.className = "text-[11px] font-semibold text-emerald-700 text-center";
+        statusMsg.textContent = `Đã tải đủ 2 mặt ${docLabel}. Bấm nút AI Quét bên trên để bóc tách thông tin!`;
+    } else if (bhytFrontFile) {
+        statusMsg.className = "text-[11px] font-semibold text-teal-700 text-center";
+        statusMsg.textContent = `Đã tải Mặt trước ${docLabel}. Có thể tải thêm Mặt sau hoặc bấm AI Quét ngay!`;
+    } else if (bhytBackFile) {
+        statusMsg.className = "text-[11px] font-semibold text-sky-700 text-center";
+        statusMsg.textContent = `Đã tải Mặt sau ${docLabel}. Nên tải thêm Mặt trước để AI đọc đầy đủ họ tên & số thẻ!`;
+    } else {
+        statusMsg.className = "text-[11px] text-slate-400 text-center";
+        statusMsg.textContent = `Tải lên ảnh mặt trước (và mặt sau nếu có) của ${docLabel} rồi bấm nút quét AI.`;
+    }
+}
+
 function handleSelectBhytSide(event, side = "front") {
     const file = event.target.files[0];
     if (!file) return;
 
-    bhytFrontFile = file;
-    const img = document.getElementById("bhyt-front-preview");
-    if (img) {
-        img.src = URL.createObjectURL(file);
-        img.classList.remove("hidden");
+    if (side === "back") {
+        bhytBackFile = file;
+        const img = document.getElementById("bhyt-back-preview");
+        if (img) {
+            img.src = URL.createObjectURL(file);
+            img.classList.remove("hidden");
+        }
+        document.getElementById("btn-clear-ocr-back")?.classList.remove("hidden");
+    } else {
+        bhytFrontFile = file;
+        const img = document.getElementById("bhyt-front-preview");
+        if (img) {
+            img.src = URL.createObjectURL(file);
+            img.classList.remove("hidden");
+        }
+        document.getElementById("btn-clear-ocr-front")?.classList.remove("hidden");
     }
 
-    const statusMsg = document.getElementById("ocr-status-msg");
-    if (statusMsg) {
-        statusMsg.className = "text-[11px] font-semibold text-teal-700 text-center";
-        statusMsg.textContent = "Đã tải ảnh mặt trước thẻ BHYT. Bấm nút AI Quét bên trên!";
+    updateOcrStatusHint();
+}
+
+function clearOcrSide(side) {
+    if (side === "back") {
+        bhytBackFile = null;
+        const input = document.getElementById("bhyt-back-input");
+        if (input) input.value = "";
+        const preview = document.getElementById("bhyt-back-preview");
+        if (preview) {
+            preview.src = "";
+            preview.classList.add("hidden");
+        }
+        document.getElementById("btn-clear-ocr-back")?.classList.add("hidden");
+    } else {
+        bhytFrontFile = null;
+        const input = document.getElementById("bhyt-front-input");
+        if (input) input.value = "";
+        const preview = document.getElementById("bhyt-front-preview");
+        if (preview) {
+            preview.src = "";
+            preview.classList.add("hidden");
+        }
+        document.getElementById("btn-clear-ocr-front")?.classList.add("hidden");
+    }
+
+    updateOcrStatusHint();
+}
+
+async function lookupExistingPatientAfterOcr(vneid, soTheBhyt) {
+    if (!vneid && !soTheBhyt) return null;
+    try {
+        const res = await fetch(`${STAFF_API_BASE}/lookup-patient`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({
+                vneid: vneid || null,
+                so_cccd: vneid || null,
+                so_the_bhyt: soTheBhyt || null
+            })
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data.status !== "success" || !data.patient) return null;
+
+        const p = data.patient;
+        if (p.ma_benh_nhan) document.getElementById("rec-ma-benh-nhan").value = p.ma_benh_nhan;
+        if (!document.getElementById("rec-ho-ten").value.trim() && p.ho_ten) {
+            document.getElementById("rec-ho-ten").value = String(p.ho_ten).toUpperCase();
+        }
+        if (!document.getElementById("rec-ngay-sinh").value && p.ngay_sinh) {
+            document.getElementById("rec-ngay-sinh").value = normalizeOcrDateToYmd(p.ngay_sinh);
+        }
+        if (!document.getElementById("rec-sdt").value.trim() && p.so_dien_thoai) {
+            document.getElementById("rec-sdt").value = p.so_dien_thoai;
+        }
+        if (!document.getElementById("rec-vneid").value.trim() && p.vneid) {
+            document.getElementById("rec-vneid").value = p.vneid;
+        }
+        if (!document.getElementById("rec-so-bhyt").value.trim() && p.so_the_bhyt) {
+            document.getElementById("rec-so-bhyt").value = String(p.so_the_bhyt).toUpperCase();
+        }
+        if (!document.getElementById("rec-han-bhyt").value && p.han_the_bhyt) {
+            document.getElementById("rec-han-bhyt").value = normalizeOcrDateToYmd(p.han_the_bhyt);
+        }
+        if (p.noi_dang_ky_bhyt) {
+            document.getElementById("rec-noi-kcb").value = p.noi_dang_ky_bhyt;
+        }
+        if (!document.getElementById("rec-dia-chi").value.trim() && p.dia_chi) {
+            document.getElementById("rec-dia-chi").value = p.dia_chi;
+        }
+        if (!document.getElementById("rec-stk-ngan-hang").value.trim() && p.stk_ngan_hang) {
+            document.getElementById("rec-stk-ngan-hang").value = p.stk_ngan_hang;
+        }
+        if (p.tien_su_di_ung_benh_nen) {
+            document.getElementById("rec-tien-su").value = p.tien_su_di_ung_benh_nen;
+        }
+        return p;
+    } catch (e) {
+        return null;
     }
 }
 
 async function scanBhytWithAi() {
-    if (!bhytFrontFile) {
-        showStaffNoticeModal("Thiếu Ảnh Thẻ BHYT", "Vui lòng chọn ảnh MẶT TRƯỚC thẻ BHYT trước khi quét!", true);
+    const docLabel = getOcrDocLabel();
+    if (!bhytFrontFile && !bhytBackFile) {
+        showStaffNoticeModal(
+            `Thiếu Ảnh ${docLabel}`,
+            `Vui lòng chọn ít nhất ảnh MẶT TRƯỚC (có thể kèm MẶT SAU) của ${docLabel} trước khi quét!`,
+            true
+        );
         return;
     }
 
     const btn = document.getElementById("btn-run-ocr");
     const statusMsg = document.getElementById("ocr-status-msg");
     btn.disabled = true;
-    btn.innerHTML = `<span class="material-symbols-outlined animate-spin text-base">progress_activity</span><span>AI đang đọc thẻ BHYT...</span>`;
+    btn.innerHTML = `<span class="material-symbols-outlined animate-spin text-base">progress_activity</span><span>AI đang đọc ${bhytFrontFile && bhytBackFile ? "2 mặt " : ""}${docLabel}...</span>`;
 
     const formData = new FormData();
-    formData.append("front_file", bhytFrontFile);
+    if (bhytFrontFile) formData.append("front_file", bhytFrontFile);
+    if (bhytBackFile) formData.append("back_file", bhytBackFile);
+    formData.append("doc_type", ocrDocType);
 
     try {
         const res = await fetch(AI_OCR_BHYT_URL, {
@@ -1044,34 +1765,54 @@ async function scanBhytWithAi() {
         });
         const ocrData = await res.json();
 
-        if (ocrData.status === "error") {
+        if (!res.ok || ocrData.status === "error") {
             statusMsg.className = "text-xs font-bold text-amber-700 text-center";
-            statusMsg.textContent = ocrData.message || "Không đọc được thông tin từ ảnh thẻ BHYT, vui lòng chụp rõ nét hơn.";
+            statusMsg.textContent = ocrData.message || `Không đọc được thông tin từ ảnh ${docLabel}, vui lòng chụp rõ nét hơn.`;
             return;
         }
 
-        if (ocrData.ho_ten) document.getElementById("rec-ho-ten").value = ocrData.ho_ten.toUpperCase();
-        if (ocrData.ngay_sinh) document.getElementById("rec-ngay-sinh").value = ocrData.ngay_sinh;
-        if (ocrData.gioi_tinh) {
-            document.getElementById("rec-gioi-tinh").value =
-                (ocrData.gioi_tinh.includes("Nữ") || ocrData.gioi_tinh === "Nu") ? "Nu" : "Nam";
+        const hoTen = ocrData.ho_ten || ocrData.full_name || "";
+        const ngaySinh = normalizeOcrDateToYmd(ocrData.ngay_sinh || ocrData.dob || "");
+        const gioiTinh = normalizeOcrGender(ocrData.gioi_tinh || ocrData.gender || "");
+        const vneidRaw = ocrData.vneid || ocrData.so_cccd || ocrData.cccd || ocrData.id_number || "";
+        const vneid = String(vneidRaw).replace(/\s+/g, "").trim();
+        const soBhyt = String(ocrData.so_the_bhyt || ocrData.ma_bhyt || "").trim().toUpperCase();
+        const hanBhyt = normalizeOcrDateToYmd(ocrData.han_the_bhyt || ocrData.gia_tri_den || "");
+        const noiKcb = ocrData.noi_dang_ky_bhyt || ocrData.noi_dk_kcb_ban_dau || "";
+        const diaChi = ocrData.dia_chi || ocrData.noi_thuong_tru || ocrData.que_quan || "";
+        const sdt = ocrData.so_dien_thoai || "";
+
+        if (hoTen) document.getElementById("rec-ho-ten").value = String(hoTen).toUpperCase();
+        if (ngaySinh) document.getElementById("rec-ngay-sinh").value = ngaySinh;
+        if (gioiTinh) document.getElementById("rec-gioi-tinh").value = gioiTinh;
+        if (vneid) document.getElementById("rec-vneid").value = vneid;
+        if (soBhyt) document.getElementById("rec-so-bhyt").value = soBhyt;
+        if (hanBhyt) document.getElementById("rec-han-bhyt").value = hanBhyt;
+        if (noiKcb) document.getElementById("rec-noi-kcb").value = noiKcb;
+        if (diaChi) document.getElementById("rec-dia-chi").value = diaChi;
+        if (sdt && !document.getElementById("rec-sdt").value.trim()) {
+            document.getElementById("rec-sdt").value = sdt;
         }
-        if (ocrData.vneid) document.getElementById("rec-vneid").value = ocrData.vneid;
-        if (ocrData.so_the_bhyt) document.getElementById("rec-so-bhyt").value = ocrData.so_the_bhyt;
-        if (ocrData.han_the_bhyt) document.getElementById("rec-han-bhyt").value = ocrData.han_the_bhyt;
-        if (ocrData.noi_dk_kcb_ban_dau || ocrData.noi_dang_ky_bhyt) {
-            document.getElementById("rec-noi-kcb").value = ocrData.noi_dang_ky_bhyt || ocrData.noi_dk_kcb_ban_dau;
-        }
-        if (ocrData.dia_chi) document.getElementById("rec-dia-chi").value = ocrData.dia_chi;
+
+        const matchedPatient = await lookupExistingPatientAfterOcr(vneid, soBhyt);
+
+        const sidesText = (bhytFrontFile && bhytBackFile)
+            ? "2 mặt"
+            : (bhytFrontFile ? "mặt trước" : "mặt sau");
 
         statusMsg.className = "text-xs font-bold text-emerald-700 text-center";
-        statusMsg.textContent = "AI đã bóc tách thành công thông tin mặt trước thẻ BHYT và tự động điền vào phiếu!";
+        statusMsg.textContent = matchedPatient
+            ? `AI đã quét ${sidesText} ${docLabel} và tự động khớp hồ sơ cũ (#${matchedPatient.ma_benh_nhan}) từ MySQL!`
+            : `AI đã bóc tách thành công thông tin ${sidesText} ${docLabel} và tự động điền vào phiếu!`;
     } catch (error) {
         statusMsg.className = "text-xs font-bold text-red-600 text-center";
         statusMsg.textContent = "Không kết nối được tới Server AI (Cổng 8001). Hãy kiểm tra cửa sổ chạy uvicorn!";
     } finally {
         btn.disabled = false;
-        btn.innerHTML = `<span class="material-symbols-outlined text-base">auto_fix_high</span><span>AI QUÉT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM</span>`;
+        const btnLabel = ocrDocType === "cccd"
+            ? "AI QUÉT 2 MẶT CCCD & TỰ ĐỘNG ĐIỀN FORM"
+            : "AI QUÉT 2 MẶT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM";
+        btn.innerHTML = `<span class="material-symbols-outlined text-base">auto_fix_high</span><span id="btn-run-ocr-text">${btnLabel}</span>`;
     }
 }
 
@@ -1093,20 +1834,26 @@ function renderReceptionBookingList(bookings) {
     container.innerHTML = bookings.map((b) => {
         const appDate = String(b.ngay_hen_kham || "").substring(0, 10);
         const isFuture = appDate > todayYmd;
+        const isPriority = isPriorityItem(b);
+
+        const cardStyle = isPriority
+            ? "border-2 border-rose-300 bg-rose-50/45 hover:bg-rose-50"
+            : (isFuture ? "border border-amber-200 bg-amber-50/20 hover:bg-teal-50/60" : "border border-slate-200 bg-white hover:bg-teal-50/60");
 
         return `
-            <div class="p-3 rounded-xl bg-white hover:bg-teal-50/60 border ${isFuture ? 'border-amber-200 bg-amber-50/20' : 'border-slate-200'} flex items-center justify-between gap-2 transition">
+            <div class="p-3 rounded-xl ${cardStyle} flex items-center justify-between gap-2 transition">
                 <div>
                     <div class="flex items-center gap-1.5 flex-wrap">
+                        ${isPriority ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white font-extrabold text-[10px]">★ ƯU TIÊN</span>` : ""}
                         <span class="px-2 py-0.5 rounded bg-teal-600/10 text-teal-700 font-bold text-[10px]">Mã BN: #${b.ma_benh_nhan}</span>
-                        <span class="text-xs font-bold text-slate-800">${b.ho_ten}</span>
+                        <span class="text-xs font-bold text-slate-800">${escapeStaffHtml(b.ho_ten)}</span>
                         ${isFuture ? `<span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold text-[10px]">Chưa tới ngày</span>` : ""}
                     </div>
                     <p class="text-[11px] text-emerald-700 font-semibold mt-0.5">
-                        ${b.ten_khoa || "Chuyên khoa"} • ${b.ten_bac_si || "BS trực"}
+                        ${escapeStaffHtml(b.ten_khoa || "Chuyên khoa")} • ${escapeStaffHtml(b.ten_bac_si || "BS trực")}
                     </p>
                     <p class="text-[11px] text-slate-500">
-                        ${appDate} (${b.khung_gio_hen})
+                        ${appDate} (${escapeStaffHtml(b.khung_gio_hen)})
                     </p>
                 </div>
                 ${isFuture ? `
@@ -1117,8 +1864,8 @@ function renderReceptionBookingList(bookings) {
                     </button>
                 ` : `
                     <button type="button" onclick="fillReceptionByAppointmentId('${b.ma_lich_hen}')"
-                            class="px-2.5 py-1.5 rounded-lg bg-teal-600 text-white font-bold text-[11px] shrink-0 hover:bg-teal-700 shadow-2xs transition">
-                        Tiếp nhận
+                            class="px-2.5 py-1.5 rounded-lg ${isPriority ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-600 hover:bg-teal-700'} text-white font-bold text-[11px] shrink-0 shadow-2xs transition">
+                        ${isPriority ? 'Tiếp nhận ưu tiên' : 'Tiếp nhận'}
                     </button>
                 `}
             </div>
@@ -1166,6 +1913,10 @@ function filterBookedAppointmentsTable(resetPage = true) {
     });
 
     filtered.sort((a, b) => {
+        const pA = (a.trang_thai_hen === "ChoTiepNhan" && isPriorityItem(a)) ? 0 : 1;
+        const pB = (b.trang_thai_hen === "ChoTiepNhan" && isPriorityItem(b)) ? 0 : 1;
+        if (pA !== pB) return pA - pB;
+
         const dateA = String(a.ngay_hen_kham || "").substring(0, 10);
         const dateB = String(b.ngay_hen_kham || "").substring(0, 10);
         if (dateA !== dateB) {
@@ -1192,6 +1943,7 @@ function filterBookedAppointmentsTable(resetPage = true) {
     tbody.innerHTML = pageRows.map(b => {
         const isWaiting = b.trang_thai_hen === "ChoTiepNhan";
         const isCanceled = b.trang_thai_hen === "DaHuy";
+        const isPriority = isPriorityItem(b);
         const appDate = String(b.ngay_hen_kham || "").substring(0, 10);
         const isFuture = isWaiting && (appDate > todayYmd);
 
@@ -1220,26 +1972,27 @@ function filterBookedAppointmentsTable(resetPage = true) {
         } else {
             actionHtml = `
                 <button type="button" onclick="fillReceptionByAppointmentId('${b.ma_lich_hen}')"
-                        class="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs transition whitespace-nowrap">
-                    Chọn cấp số
+                        class="px-3 py-1.5 rounded-lg ${isPriority ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-600 hover:bg-teal-700'} text-white font-bold text-xs transition whitespace-nowrap">
+                    ${isPriority ? 'Cấp số ưu tiên' : 'Chọn cấp số'}
                 </button>
             `;
         }
 
         return `
-            <tr class="hover:bg-slate-50">
+            <tr class="${isPriority && isWaiting ? 'bg-rose-50/45 hover:bg-rose-50' : 'hover:bg-slate-50'}">
                 <td class="p-3 font-bold text-teal-700">
+                    ${isPriority ? `<span class="inline-block mb-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold">★ ƯU TIÊN</span><br/>` : ""}
                     Mã BN: #${b.ma_benh_nhan}<br/>
                     <span class="text-[10px] font-mono text-indigo-700">VNeID: ${b.vneid || "-"}</span>
                 </td>
-                <td class="p-3 font-bold text-slate-900">${b.ho_ten || "-"}</td>
+                <td class="p-3 font-bold text-slate-900">${escapeStaffHtml(b.ho_ten || "-")}</td>
                 <td class="p-3">${b.ngay_sinh ? b.ngay_sinh.substring(0, 10) : ""} (${b.gioi_tinh || ""})</td>
                 <td class="p-3 font-semibold">${b.so_dien_thoai || "-"}</td>
                 <td class="p-3">${b.so_the_bhyt || "<span class='text-slate-400'>Chưa có</span>"}</td>
-                <td class="p-3 font-semibold text-emerald-700">${b.ten_khoa || "-"}</td>
-                <td class="p-3 font-bold text-sky-800">${b.ten_bac_si || "BS phân công"}</td>
-                <td class="p-3"><b>${appDate}</b><br/><span class="text-[11px] text-slate-500">${b.khung_gio_hen}</span></td>
-                <td class="p-3 max-w-[180px] truncate" title="${b.trieu_chung_ban_dau || ''}">${b.trieu_chung_ban_dau || "-"}</td>
+                <td class="p-3 font-semibold text-emerald-700">${escapeStaffHtml(b.ten_khoa || "-")}</td>
+                <td class="p-3 font-bold text-sky-800">${escapeStaffHtml(b.ten_bac_si || "BS phân công")}</td>
+                <td class="p-3"><b>${appDate}</b><br/><span class="text-[11px] text-slate-500">${escapeStaffHtml(b.khung_gio_hen)}</span></td>
+                <td class="p-3 max-w-[180px] truncate" title="${escapeStaffHtml(b.trieu_chung_ban_dau || '')}">${escapeStaffHtml(b.trieu_chung_ban_dau || "-")}</td>
                 <td class="p-3">${statusBadgeHtml}</td>
                 <td class="p-3 text-right">${actionHtml}</td>
             </tr>
@@ -1254,6 +2007,12 @@ function filterBookedAppointmentsTable(resetPage = true) {
         STAFF_PAGE_SIZE,
         "goToLookupPage"
     );
+}
+
+function setLookupToday() {
+    const dateEl = document.getElementById("lookup-date-input");
+    if (dateEl) dateEl.value = getTodayYmdStaff();
+    filterBookedAppointmentsTable(true);
 }
 
 function clearLookupFilters() {
@@ -1356,8 +2115,8 @@ function showEarlyAppointmentConfirmModal(b) {
 
             <div class="p-6 space-y-4 text-xs sm:text-sm">
                 <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
-                    Bệnh nhân <b class="uppercase">${b.ho_ten || "-"}</b> (Mã BN: <b>#${b.ma_benh_nhan}</b>) đặt lịch hẹn vào ngày
-                    <b class="text-rose-600">${appDate}</b> (${b.khung_gio_hen}), nhưng hôm nay là ngày <b>${todayYmd}</b>.
+                    Bệnh nhân <b class="uppercase">${escapeStaffHtml(b.ho_ten || "-")}</b> (Mã BN: <b>#${b.ma_benh_nhan}</b>) đặt lịch hẹn vào ngày
+                    <b class="text-rose-600">${appDate}</b> (${escapeStaffHtml(b.khung_gio_hen)}), nhưng hôm nay là ngày <b>${todayYmd}</b>.
                 </div>
 
                 <div class="overflow-hidden rounded-xl border border-slate-200">
@@ -1369,11 +2128,11 @@ function showEarlyAppointmentConfirmModal(b) {
                             </tr>
                             <tr>
                                 <th class="py-2 px-3 bg-slate-50 font-semibold text-slate-600">Chuyên khoa đăng ký</th>
-                                <td class="py-2 px-3 font-bold text-emerald-700">${b.ten_khoa || "-"}</td>
+                                <td class="py-2 px-3 font-bold text-emerald-700">${escapeStaffHtml(b.ten_khoa || "-")}</td>
                             </tr>
                             <tr>
                                 <th class="py-2 px-3 bg-slate-50 font-semibold text-slate-600">Bác sĩ hẹn khám</th>
-                                <td class="py-2 px-3 font-bold text-sky-800">${b.ten_bac_si || "Bác sĩ chuyên khoa"}</td>
+                                <td class="py-2 px-3 font-bold text-sky-800">${escapeStaffHtml(b.ten_bac_si || "Bác sĩ chuyên khoa")}</td>
                             </tr>
                             <tr>
                                 <th class="py-2 px-3 bg-slate-50 font-semibold text-slate-600">Ngày hẹn đã đặt</th>
@@ -1424,19 +2183,8 @@ function resetReceptionForm() {
     document.getElementById("rec-ma-lich-hen").value = "";
     document.getElementById("rec-ma-benh-nhan").value = "";
 
-    bhytFrontFile = null;
-    const frontInput = document.getElementById("bhyt-front-input");
-    if (frontInput) frontInput.value = "";
-    const frontPreview = document.getElementById("bhyt-front-preview");
-    if (frontPreview) {
-        frontPreview.src = "";
-        frontPreview.classList.add("hidden");
-    }
-    const statusMsg = document.getElementById("ocr-status-msg");
-    if (statusMsg) {
-        statusMsg.className = "text-[11px] text-slate-400 text-center";
-        statusMsg.textContent = "Tải lên ảnh mặt trước thẻ BHYT rồi bấm nút quét AI để tự động điền thông tin.";
-    }
+    clearOcrSide("front");
+    clearOcrSide("back");
 
     if (cachedDashboardData) {
         renderExamRoomsSelect(
@@ -1453,6 +2201,9 @@ async function submitReceivePatient(event) {
 
     const selectedRoomVal = document.getElementById("rec-ma-phong-kham")?.value || "";
     const selectedDocVal = document.getElementById("rec-ma-bac-si")?.value || "";
+    const maLichHenVal = document.getElementById("rec-ma-lich-hen")?.value.trim() || "";
+    const isWalkIn = !maLichHenVal;
+
     if (!selectedRoomVal || !selectedDocVal) {
         showStaffNoticeModal(
             "Không Có Bác Sĩ Trực",
@@ -1462,21 +2213,37 @@ async function submitReceivePatient(event) {
         return;
     }
 
+    const selectedDutyDoc = getSelectedDutyDoctorObject();
+    if (isWalkIn && selectedDutyDoc && isDutyDoctorFull(selectedDutyDoc)) {
+        const maxSlots = Math.max(1, Number(selectedDutyDoc.so_luong_bn_toi_da || 30));
+        const usedSlots = Number(selectedDutyDoc.so_da_nhan || 0);
+        const caInfo = cachedDashboardData?.ca_truc_hien_tai?.ten_ca_truc || "ca trực hiện tại";
+        showStaffNoticeModal(
+            "Bác Sĩ Đã Kín Lịch",
+            `${selectedDutyDoc.ho_ten} (Phòng ${selectedDutyDoc.so_phong}) đã đủ lượt người khám tối đa (${usedSlots}/${maxSlots} bệnh nhân) trong ${caInfo}. Không thể tiếp nhận thêm khách trực tiếp, vui lòng chọn bác sĩ khác hoặc hẹn bệnh nhân sang ca sau!`,
+            true
+        );
+        return;
+    }
+
     const user = getCurrentUser();
     const roomSelect = document.getElementById("rec-ma-phong-kham");
     const docSelect = document.getElementById("rec-ma-bac-si");
     const selectedRoomText = roomSelect && roomSelect.selectedIndex >= 0
-        ? roomSelect.options[roomSelect.selectedIndex].text.trim()
+        ? roomSelect.options[roomSelect.selectedIndex].text.replace(/\s*•\s*\[ĐÃ KÍN LỊCH\]/g, "").trim()
         : "Phòng khám chuyên khoa";
-    const selectedDocText = docSelect && docSelect.selectedIndex >= 0
-        ? docSelect.options[docSelect.selectedIndex].text.replace(/^👨‍⚕️\s*/, "").trim()
-        : "Bác sĩ chuyên khoa";
+    const selectedDocText = selectedDutyDoc
+        ? selectedDutyDoc.ho_ten
+        : (docSelect && docSelect.selectedIndex >= 0
+            ? docSelect.options[docSelect.selectedIndex].text.split(" — ")[0].replace(/^👨‍⚕️\s*/, "").trim()
+            : "Bác sĩ chuyên khoa");
 
     const payload = {
-        ma_lich_hen: document.getElementById("rec-ma-lich-hen").value.trim() || null,
+        ma_lich_hen: maLichHenVal || null,
         ma_benh_nhan: document.getElementById("rec-ma-benh-nhan").value.trim() || null,
         ma_nhan_vien: user ? (user.ma_nhan_vien || user.ma_nguoi_dung) : "NV26112002",
         vneid: document.getElementById("rec-vneid")?.value.trim() || null,
+        so_cccd: document.getElementById("rec-vneid")?.value.trim() || null,
         stk_ngan_hang: document.getElementById("rec-stk-ngan-hang")?.value.trim() || null,
         ho_ten: document.getElementById("rec-ho-ten").value.trim().toUpperCase(),
         gioi_tinh: document.getElementById("rec-gioi-tinh").value,
@@ -1500,7 +2267,11 @@ async function submitReceivePatient(event) {
         });
         const data = await res.json();
         if (!res.ok || data.status === "error") {
-            showStaffNoticeModal("Không Thể Tiếp Nhận", data.message || "Lỗi khi tiếp nhận bệnh nhân!", true);
+            const modalTitle = data.is_full ? "Bác Sĩ Đã Kín Lịch" : "Không Thể Tiếp Nhận";
+            showStaffNoticeModal(modalTitle, data.message || "Lỗi khi tiếp nhận bệnh nhân!", true);
+            if (data.is_full) {
+                await loadStaffDashboard();
+            }
             return;
         }
 
@@ -1509,6 +2280,7 @@ async function submitReceivePatient(event) {
         await loadStaffDashboard();
 
         showReceptionSuccessModal({
+            uu_tien: Boolean(data.uu_tien),
             so_thu_tu_kham: data.so_thu_tu_kham,
             ma_ho_so_kham: data.ma_ho_so_kham,
             ma_benh_nhan: data.ma_benh_nhan,
@@ -1526,7 +2298,7 @@ async function submitReceivePatient(event) {
 }
 
 // =========================================================================
-// 3. KHÁM SÀNG LỌC & ĐO CHỈ SỐ SINH HIỆU (10 DÒNG / TRANG • ĐÃ ĐO CHỈ XEM)
+// 3. KHÁM SÀNG LỌC & ĐO CHỈ SỐ SINH HIỆU (10 DÒNG / TRANG • ƯU TIÊN + HẸN LẠI)
 // =========================================================================
 function renderVitalsDeptFilterOptions(departments, vitalsList) {
     const select = document.getElementById("vt-dept-filter");
@@ -1555,6 +2327,12 @@ function setVitalsStatusFilter(status) {
     if (statusSelect && statusSelect.value !== status) {
         statusSelect.value = status;
     }
+    renderVitalsListsAndTable(true);
+}
+
+function setVitalsToday() {
+    const dateEl = document.getElementById("vt-date-input");
+    if (dateEl) dateEl.value = getTodayYmdStaff();
     renderVitalsListsAndTable(true);
 }
 
@@ -1617,6 +2395,11 @@ function renderVitalsListsAndTable(resetPage = true) {
     });
 
     filtered.sort((a, b) => {
+        // Bệnh nhân ưu tiên đang chờ đo luôn xếp lên đầu hàng đợi
+        const pA = (a.trang_thai_do === "ChoDo" && isPriorityItem(a)) ? 0 : 1;
+        const pB = (b.trang_thai_do === "ChoDo" && isPriorityItem(b)) ? 0 : 1;
+        if (pA !== pB) return pA - pB;
+
         const dateA = extractVitalsDateYmd(a);
         const dateB = extractVitalsDateYmd(b);
         if (dateA !== dateB) {
@@ -1648,17 +2431,21 @@ function renderVitalsListsAndTable(resetPage = true) {
 
     tbody.innerHTML = pageRows.map(hs => {
         const isWaiting = hs.trang_thai_do === "ChoDo";
+        const isPriority = isPriorityItem(hs);
         const recDate = extractVitalsDateYmd(hs) || "-";
         const recTime = hs.thoi_gian_tiep_nhan && String(hs.thoi_gian_tiep_nhan).length > 10
             ? String(hs.thoi_gian_tiep_nhan).substring(11, 16)
             : "";
 
         return `
-            <tr class="hover:bg-slate-50 transition">
+            <tr class="${isPriority && isWaiting ? 'bg-rose-50/45 hover:bg-rose-50' : 'hover:bg-slate-50'} transition">
                 <td class="p-3">
-                    <span class="inline-block px-2 py-0.5 rounded ${isWaiting ? 'bg-amber-500' : 'bg-teal-600'} text-white font-extrabold text-[11px]">
-                        STT #${hs.so_thu_tu_kham || 1}
-                    </span>
+                    <div class="flex flex-wrap items-center gap-1">
+                        <span class="inline-block px-2 py-0.5 rounded ${isPriority ? 'bg-rose-600' : (isWaiting ? 'bg-amber-500' : 'bg-teal-600')} text-white font-extrabold text-[11px]">
+                            STT #${hs.so_thu_tu_kham || 1}
+                        </span>
+                        ${isPriority ? `<span class="inline-block px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300 font-extrabold text-[10px]">★ ƯU TIÊN</span>` : ""}
+                    </div>
                     <div class="font-bold text-teal-800 mt-1">Hồ sơ: #${hs.ma_ho_so_kham}</div>
                 </td>
                 <td class="p-3 font-bold text-teal-700">
@@ -1666,7 +2453,7 @@ function renderVitalsListsAndTable(resetPage = true) {
                     <span class="text-[10px] font-mono text-indigo-700">VNeID: ${hs.vneid || "-"}</span>
                 </td>
                 <td class="p-3 font-bold text-slate-900 uppercase">
-                    ${hs.ho_ten || "-"}<br/>
+                    ${escapeStaffHtml(hs.ho_ten || "-")}<br/>
                     <span class="text-[11px] font-semibold text-teal-700 normal-case">${hs.so_the_bhyt || "<span class='text-slate-400 font-normal'>Không BHYT</span>"}</span>
                 </td>
                 <td class="p-3">
@@ -1674,8 +2461,8 @@ function renderVitalsListsAndTable(resetPage = true) {
                     <div class="font-semibold text-slate-700 mt-0.5">${hs.so_dien_thoai || "-"}</div>
                 </td>
                 <td class="p-3">
-                    <div class="font-bold text-emerald-700">Phòng ${hs.so_phong || "P102"} (${hs.ten_khoa || "Khoa Khám Bệnh"})</div>
-                    <div class="text-[11px] font-bold text-sky-800 mt-0.5">${hs.ten_bac_si || "Bác sĩ chuyên khoa"}</div>
+                    <div class="font-bold text-emerald-700">Phòng ${hs.so_phong || "P102"} (${escapeStaffHtml(hs.ten_khoa || "Khoa Khám Bệnh")})</div>
+                    <div class="text-[11px] font-bold text-sky-800 mt-0.5">${escapeStaffHtml(hs.ten_bac_si || "Bác sĩ chuyên khoa")}</div>
                 </td>
                 <td class="p-3 text-[11px] leading-relaxed">
                     ${isWaiting ? `
@@ -1689,8 +2476,8 @@ function renderVitalsListsAndTable(resetPage = true) {
                     <b class="text-slate-900">${recDate}</b><br/>
                     <span class="text-[11px] text-slate-500">${recTime ? "Giờ: " + recTime : "Trong ngày"}</span>
                 </td>
-                <td class="p-3 max-w-[190px] truncate" title="${hs.trieu_chung_lam_sang || ''}">
-                    ${hs.trieu_chung_lam_sang || "Khám lâm sàng"}
+                <td class="p-3 max-w-[190px] truncate" title="${escapeStaffHtml(hs.trieu_chung_lam_sang || '')}">
+                    ${escapeStaffHtml(hs.trieu_chung_lam_sang || "Khám lâm sàng")}
                 </td>
                 <td class="p-3">
                     <span class="px-2.5 py-1 rounded-full text-[11px] font-bold inline-block whitespace-nowrap ${
@@ -1700,15 +2487,25 @@ function renderVitalsListsAndTable(resetPage = true) {
                     </span>
                 </td>
                 <td class="p-3 text-right">
-                    <button type="button" onclick="openVitalsFormForPatient('${hs.ma_ho_so_kham}')"
-                            class="px-3 py-1.5 rounded-lg ${
-                                isWaiting
-                                    ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
-                                    : 'bg-slate-100 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-300'
-                            } font-bold text-xs inline-flex items-center gap-1 transition whitespace-nowrap">
-                        <span class="material-symbols-outlined text-sm">${isWaiting ? 'vital_signs' : 'visibility'}</span>
-                        <span>${isWaiting ? 'Nhập sinh hiệu' : 'Xem sinh hiệu'}</span>
-                    </button>
+                    <div class="inline-flex items-center justify-end gap-1.5">
+                        <button type="button" onclick="openVitalsFormForPatient('${hs.ma_ho_so_kham}')"
+                                class="px-3 py-1.5 rounded-lg ${
+                                    isWaiting
+                                        ? (isPriority ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-2xs' : 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs')
+                                        : 'bg-slate-100 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-300'
+                                } font-bold text-xs inline-flex items-center gap-1 transition whitespace-nowrap">
+                            <span class="material-symbols-outlined text-sm">${isWaiting ? 'vital_signs' : 'visibility'}</span>
+                            <span>${isWaiting ? 'Nhập sinh hiệu' : 'Xem sinh hiệu'}</span>
+                        </button>
+                        ${isWaiting ? `
+                            <button type="button" onclick="openVitalsRescheduleModal('${hs.ma_ho_so_kham}')"
+                                    title="Bác sĩ đang bận — Hẹn bệnh nhân sang chiều nay, ngày mai hoặc ngày kia (Ưu tiên khám trước)"
+                                    class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-300 font-bold text-xs inline-flex items-center gap-1 transition whitespace-nowrap">
+                                <span class="material-symbols-outlined text-sm">event_repeat</span>
+                                <span>Hẹn lại</span>
+                            </button>
+                        ` : ""}
+                    </div>
                 </td>
             </tr>
         `;
@@ -1739,6 +2536,7 @@ function populateVitalsFormByRecord(hs) {
 
     const isWaiting = hs.trang_thai_do === "ChoDo";
     const readOnly = !isWaiting;
+    const isPriority = isPriorityItem(hs);
 
     document.getElementById("vt-card-stt").textContent = `#${hs.so_thu_tu_kham || 1}`;
     document.getElementById("vt-card-name").textContent = hs.ho_ten || "Bệnh nhân";
@@ -1747,9 +2545,13 @@ function populateVitalsFormByRecord(hs) {
     const badgeEl = document.getElementById("vt-card-status-badge");
     if (badgeEl) {
         badgeEl.className = isWaiting
-            ? "px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold"
+            ? (isPriority
+                ? "px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-extrabold"
+                : "px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold")
             : "px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold";
-        badgeEl.textContent = isWaiting ? "Đang chờ đo" : "Đã đo";
+        badgeEl.textContent = isWaiting
+            ? (isPriority ? "★ Ưu tiên • Đang chờ đo" : "Đang chờ đo")
+            : "Đã đo";
     }
 
     document.getElementById("vt-card-dob-gender").textContent =
@@ -1782,13 +2584,29 @@ function populateVitalsFormByRecord(hs) {
     const submitBtn = document.querySelector('#vitals-form-card button[type="submit"]');
     if (submitBtn) {
         submitBtn.classList.toggle("hidden", readOnly);
+
+        // Chèn nút "Bác sĩ bận • Hẹn lịch khám lại (Ưu tiên)" ngay bên dưới nút Lưu sinh hiệu
+        let rescheduleBtn = document.getElementById("btn-vitals-reschedule-in-form");
+        if (!rescheduleBtn) {
+            rescheduleBtn = document.createElement("button");
+            rescheduleBtn.id = "btn-vitals-reschedule-in-form";
+            rescheduleBtn.type = "button";
+            rescheduleBtn.className = "mt-2.5 w-full py-3 rounded-xl bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-300 font-extrabold text-xs flex items-center justify-center gap-1.5 transition";
+            rescheduleBtn.innerHTML = `
+                <span class="material-symbols-outlined text-base">event_repeat</span>
+                <span>BÁC SĨ ĐANG BẬN • HẸN BỆNH NHÂN SANG CHIỀU NAY / NGÀY MAI / NGÀY KIA (ƯU TIÊN KHÁM TRƯỚC)</span>
+            `;
+            submitBtn.insertAdjacentElement("afterend", rescheduleBtn);
+        }
+        rescheduleBtn.onclick = () => openVitalsRescheduleModal(hs.ma_ho_so_kham);
+        rescheduleBtn.classList.toggle("hidden", readOnly);
     }
 
     document.getElementById("vt-readonly-banner")?.remove();
 
     document.getElementById("vitals-selected-patient-label").textContent = readOnly
         ? `Đang xem chỉ số sinh hiệu của: ${hs.ho_ten} (Hồ sơ #${hs.ma_ho_so_kham} • STT #${hs.so_thu_tu_kham} • Đã chuyển tới Phòng ${hs.so_phong || "P102"})`
-        : `Đang nhập sinh hiệu cho: ${hs.ho_ten} (Hồ sơ #${hs.ma_ho_so_kham} • STT #${hs.so_thu_tu_kham} • Chuyển tới Phòng ${hs.so_phong || "P102"} - ${hs.ten_bac_si || ""})`;
+        : `${isPriority ? "★ [ƯU TIÊN KHÁM TRƯỚC] " : ""}Đang nhập sinh hiệu cho: ${hs.ho_ten} (Hồ sơ #${hs.ma_ho_so_kham} • STT #${hs.so_thu_tu_kham} • Chuyển tới Phòng ${hs.so_phong || "P102"} - ${hs.ten_bac_si || ""})`;
 }
 
 function reAnnounceCurrentVitalsPatient() {
@@ -1892,6 +2710,12 @@ function setClsStatusFilter(status) {
     if (statusSelect && statusSelect.value !== status) {
         statusSelect.value = status;
     }
+    renderClsQueuesByPayment(null, true);
+}
+
+function setClsToday() {
+    const dateEl = document.getElementById("cls-date-input");
+    if (dateEl) dateEl.value = getTodayYmdStaff();
     renderClsQueuesByPayment(null, true);
 }
 
@@ -2015,16 +2839,16 @@ function renderClsQueuesByPayment(ordersParam = null, resetPage = true) {
                     <span class="text-[11px] font-semibold text-teal-700">Mã BN: #${cd.ma_benh_nhan || "-"}</span>
                 </td>
                 <td class="p-3 font-bold text-slate-900 uppercase">
-                    ${cd.ho_ten || "-"}<br/>
+                    ${escapeStaffHtml(cd.ho_ten || "-")}<br/>
                     <span class="text-[10px] font-mono text-slate-500 normal-case">VNeID: ${cd.vneid || "-"}</span>
                 </td>
                 <td class="p-3">
-                    <div class="font-bold text-indigo-900">${cd.ten_dich_vu_cls || "-"}</div>
+                    <div class="font-bold text-indigo-900">${escapeStaffHtml(cd.ten_dich_vu_cls || "-")}</div>
                     ${ordDate ? `<div class="text-[11px] text-slate-500 mt-0.5">Ngày: <b>${ordDate}</b></div>` : ""}
                 </td>
                 <td class="p-3">
                     <div class="font-semibold text-emerald-700">Phòng ${cd.phong_bac_si || "P102"}</div>
-                    <div class="text-[11px] text-slate-500">${cd.ten_phong_bac_si || "Phòng Bác sĩ"}</div>
+                    <div class="text-[11px] text-slate-500">${escapeStaffHtml(cd.ten_phong_bac_si || "Phòng Bác sĩ")}</div>
                 </td>
                 <td class="p-3">
                     <div class="font-bold text-slate-900">${Number(cd.don_gia_cls || 0).toLocaleString("vi-VN")}đ</div>
@@ -2034,7 +2858,7 @@ function renderClsQueuesByPayment(ordersParam = null, resetPage = true) {
                 </td>
                 <td class="p-3 max-w-[220px]">
                     ${isDone ? `
-                        <div class="text-slate-800 truncate" title="${cd.ket_qua_cls || ''}">${cd.ket_qua_cls || "Đã có kết quả"}</div>
+                        <div class="text-slate-800 truncate" title="${escapeStaffHtml(cd.ket_qua_cls || '')}">${escapeStaffHtml(cd.ket_qua_cls || "Đã có kết quả")}</div>
                         <div class="text-[11px] font-bold text-sky-700 mt-0.5">${imgCount} ảnh đính kèm</div>
                     ` : `<span class="text-slate-400 italic">Chưa cập nhật kết quả</span>`}
                 </td>
@@ -2107,7 +2931,7 @@ function renderSavedClsImagesReadOnly(savedImages) {
                  class="w-20 h-20 object-cover rounded-lg border border-slate-200 shrink-0"/>
             <div class="flex-1 min-w-0">
                 <div class="text-[10px] font-bold text-sky-700 uppercase">Ảnh kết quả #${idx + 1}</div>
-                <div class="text-xs font-semibold text-slate-800 mt-0.5 break-words">${img.ghi_chu_anh || "Ảnh kết quả CLS"}</div>
+                <div class="text-xs font-semibold text-slate-800 mt-0.5 break-words">${escapeStaffHtml(img.ghi_chu_anh || "Ảnh kết quả CLS")}</div>
                 ${img.thoi_gian_tai_len ? `<div class="text-[10px] text-slate-400 mt-0.5">${String(img.thoi_gian_tai_len).substring(0, 16)}</div>` : ""}
             </div>
         </div>
@@ -2228,7 +3052,7 @@ function renderClsImagesPreviewGrid() {
             <img src="${item.base64}" class="w-16 h-16 object-cover rounded-lg border border-slate-200 shrink-0"/>
             <div class="flex-1 min-w-0">
                 <label class="text-[10px] font-bold text-slate-500 block">Ghi chú ảnh #${idx + 1}</label>
-                <input type="text" value="${item.note}" oninput="updateClsImageNote(${idx}, this.value)"
+                <input type="text" value="${escapeStaffHtml(item.note)}" oninput="updateClsImageNote(${idx}, this.value)"
                        placeholder="VD: Phim X-quang phổi thẳng"
                        class="w-full h-8 px-2 rounded border-slate-300 text-xs mt-0.5"/>
             </div>

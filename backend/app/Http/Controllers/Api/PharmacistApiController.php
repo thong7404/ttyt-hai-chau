@@ -70,6 +70,19 @@ class PharmacistApiController extends Controller
     }
 
     /**
+     * Kiểm tra 1 dòng chi tiết đơn thuốc có phải thuốc hết kho (0đ - Cần mua ngoài) hay không
+     */
+    private function isOutsidePurchaseItem($item): bool
+    {
+        if (!$item) return false;
+        if (isset($item->don_gia_luc_ke) && $item->don_gia_luc_ke !== null && (float) $item->don_gia_luc_ke <= 0) {
+            return true;
+        }
+        $dosage = (string) ($item->lieu_dung_huong_dan ?? '');
+        return mb_stripos($dosage, 'mua ngoài', 0, 'UTF-8') !== false;
+    }
+
+    /**
      * 1. TẢI DỮ LIỆU QUẦY DƯỢC P105 & KHO THUỐC BHYT
      */
     public function getDashboardData()
@@ -113,7 +126,7 @@ class PharmacistApiController extends Controller
                 ->get();
 
             foreach ($prescriptions as $pr) {
-                $pr->items = DB::table('CHI_TIET_DON_THUOC as ct')
+                $items = DB::table('CHI_TIET_DON_THUOC as ct')
                     ->leftJoin('DANH_MUC_THUOC as t', 'ct.ma_thuoc', '=', 't.ma_thuoc')
                     ->where('ct.ma_don_thuoc', $pr->ma_don_thuoc)
                     ->select(
@@ -124,6 +137,23 @@ class PharmacistApiController extends Controller
                         't.so_luong_ton_kho'
                     )
                     ->get();
+
+                $outsideCount = 0;
+                $inStockCount = 0;
+                foreach ($items as $it) {
+                    $it->can_mua_ngoai = $this->isOutsidePurchaseItem($it);
+                    if ($it->can_mua_ngoai) {
+                        $outsideCount++;
+                    } else {
+                        $inStockCount++;
+                    }
+                }
+
+                $pr->items = $items;
+                $pr->so_thuoc_mua_ngoai = $outsideCount;
+                $pr->so_thuoc_cap_tai_kho = $inStockCount;
+                $pr->co_thuoc_mua_ngoai = ($outsideCount > 0);
+                $pr->chi_mua_ngoai = ($outsideCount > 0 && $inStockCount === 0);
             }
 
             $medicines = DB::table('DANH_MUC_THUOC')
@@ -141,7 +171,7 @@ class PharmacistApiController extends Controller
     }
 
     /**
-     * 2. XÁC NHẬN CẤP PHÁT THUỐC CHO BỆNH NHÂN
+     * 2. XÁC NHẬN CẤP PHÁT THUỐC CHO BỆNH NHÂN (TỰ NHẮC THUỐC HẾT KHO CẦN MUA NGOÀI)
      */
     public function dispensePrescription(Request $request)
     {
@@ -160,6 +190,23 @@ class PharmacistApiController extends Controller
                 ], 400);
             }
 
+            $items = DB::table('CHI_TIET_DON_THUOC as ct')
+                ->leftJoin('DANH_MUC_THUOC as t', 'ct.ma_thuoc', '=', 't.ma_thuoc')
+                ->where('ct.ma_don_thuoc', $maDonThuoc)
+                ->select('ct.*', 't.ten_thuoc')
+                ->get();
+
+            $outsideNames = [];
+            $inStockCount = 0;
+            foreach ($items as $it) {
+                if ($this->isOutsidePurchaseItem($it)) {
+                    $outsideNames[] = $it->ten_thuoc ?: $it->ma_thuoc;
+                } else {
+                    $inStockCount++;
+                }
+            }
+            $outsideNames = array_values(array_unique($outsideNames));
+
             DB::table('DON_THUOC')
                 ->where('ma_don_thuoc', $maDonThuoc)
                 ->update($this->filterValidColumns('DON_THUOC', [
@@ -168,9 +215,18 @@ class PharmacistApiController extends Controller
                     'thoi_gian_cap_thuoc'  => Carbon::now('Asia/Ho_Chi_Minh')
                 ]));
 
+            if (!empty($outsideNames) && $inStockCount === 0) {
+                $msg = "Đã xác nhận bàn giao đơn thuốc #{$maDonThuoc}! Lưu ý: Toàn bộ thuốc trong đơn đã hết kho (0đ) — nhắc bệnh nhân tự mua ngoài: " . implode(', ', $outsideNames) . ".";
+            } elseif (!empty($outsideNames)) {
+                $msg = "Đã xác nhận cấp phát các thuốc có sẵn tại kho cho Đơn thuốc #{$maDonThuoc}! Lưu ý nhắc bệnh nhân tự mua ngoài (không tính tiền tại viện): " . implode(', ', $outsideNames) . ".";
+            } else {
+                $msg = "Đã xác nhận cấp phát thuốc thành công cho Đơn thuốc #{$maDonThuoc}!";
+            }
+
             return response()->json([
-                'status'  => 'success',
-                'message' => "Đã xác nhận cấp phát thuốc thành công cho Đơn thuốc #{$maDonThuoc}!"
+                'status'            => 'success',
+                'outside_medicines' => $outsideNames,
+                'message'           => $msg
             ]);
         } catch (\Throwable $e) {
             return response()->json(['status' => 'error', 'message' => 'Lỗi cấp thuốc: ' . $e->getMessage()], 400);

@@ -20,9 +20,11 @@ Route::controller(AuthApiController::class)->group(function () {
     Route::post('/update-profile', 'updateProfile');
     Route::post('/change-password', 'changePassword');
 
+    Route::get('/booking-schedules', 'getDoctorBookingSchedules');
     Route::post('/book-appointment', 'bookAppointment');
     Route::post('/cancel-appointment', 'cancelAppointment');
     Route::get('/patient-portal-data/{maNguoiDung}', 'getPatientPortalData');
+    Route::post('/lookup-medical-records', 'lookupMedicalRecords');
 
     Route::get('/ai-sessions/{maNguoiDung}', 'getAiChatSessions');
     Route::post('/ai-sessions/save-message', 'saveAiChatMessage');
@@ -33,6 +35,7 @@ Route::controller(AuthApiController::class)->group(function () {
 $adminRoutes = function () {
     Route::get('/overview-data', 'getOverviewData');
     Route::get('/statistics', 'getStatistics');
+    Route::get('/records/{maHoSoKham}', 'getRecordDetail');
 
     Route::post('/save-user', 'saveUser');
     Route::post('/toggle-user-status', 'toggleUserStatus');
@@ -67,9 +70,12 @@ $adminRoutes = function () {
 // 3. Nhóm Route Cổng Nghiệp Vụ Nhân Viên Y Tế (Staff)
 $staffRoutes = function () {
     Route::get('/dashboard-data', 'getDashboardData');
+    Route::post('/lookup-patient', 'lookupPatientByIdentity');
     Route::post('/receive-patient', 'receivePatient');
     Route::post('/save-vitals', 'saveVitalSigns');
     Route::post('/upload-cls-result', 'uploadClsResult');
+    Route::get('/doctor-upcoming-shifts/{maBacSi}', 'getDoctorUpcomingShifts');
+    Route::post('/reschedule-from-vitals', 'rescheduleFromVitals');
 };
 
 // 4. Nhóm Route Phân hệ Bác Sĩ (Doctor)
@@ -78,8 +84,7 @@ $doctorRoutes = function () {
     Route::post('/order-cls', 'orderClsServices');
     Route::post('/complete-exam', 'completeExamination');
     Route::get('/patient-history/{maBenhNhan}', 'getPatientHistory');
-    Route::post('/ai-consult/save', 'saveAiConsultHistory');
-    Route::get('/ai-consult/history', 'getAiConsultHistory');
+    Route::post('/shift-capacity', 'updateShiftCapacity');
 };
 
 // 5. Nhóm Route Phân hệ Kế Toán - Thu Ngân Viện Phí (Accountant)
@@ -87,6 +92,11 @@ $accountantRoutes = function () {
     Route::get('/dashboard-data', 'getDashboardData');
     Route::post('/collect-cls', 'collectClsPayment');
     Route::post('/collect-invoice', 'collectInvoicePayment');
+
+    // Cổng thanh toán trực tuyến VNPay (Sandbox / Mô phỏng nội bộ khi chưa có key)
+    Route::post('/vnpay-create-payment', 'createVnpayPayment');
+    Route::get('/vnpay-sandbox-sim', 'vnpaySandboxSimulator');
+    Route::get('/vnpay-return', 'vnpayReturn');
 };
 
 // 6. Nhóm Route Phân hệ Dược Sĩ - Cấp Phát Thuốc BHYT (Pharmacist)
