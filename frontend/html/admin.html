@@ -163,7 +163,7 @@
     <!-- ========================================================================= -->
     <main class="flex-1 h-full overflow-y-auto p-6 lg:p-8 space-y-6">
 
-        <!-- SECTION 1: TỔNG QUAN & THỐNG KÊ HỆ THỐNG (THEO TUẦN / THÁNG / TOÀN BỘ) -->
+        <!-- SECTION 1: TỔNG QUAN & THỐNG KÊ HỆ THỐNG (THEO TUẦN / THÁNG / NĂM / TOÀN BỘ) -->
         <section id="admin-sec-overview" class="space-y-6">
             <!-- Thanh tiêu đề & Bộ lọc kỳ thống kê -->
             <div class="bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-4">
@@ -174,46 +174,56 @@
                     </div>
 
                     <div class="flex flex-wrap items-center gap-2">
-                        <!-- Chuyển chế độ Tuần / Tháng / Toàn bộ -->
+                        <!-- Chuyển chế độ Tuần / Tháng / Năm / Toàn bộ -->
                         <div class="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold">
                             <button type="button" id="stat-mode-week" onclick="setAdminStatsMode('week')"
-                                    class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 transition">
+                                    class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 whitespace-nowrap transition">
                                 Theo Tuần
                             </button>
                             <button type="button" id="stat-mode-month" onclick="setAdminStatsMode('month')"
-                                    class="px-3.5 py-1.5 rounded-lg bg-teal-600 text-white shadow-xs transition">
+                                    class="px-3 py-1.5 rounded-lg bg-teal-600 text-white shadow-xs whitespace-nowrap transition">
                                 Theo Tháng
                             </button>
+                            <button type="button" id="stat-mode-year" onclick="setAdminStatsMode('year')"
+                                    class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 whitespace-nowrap transition">
+                                Theo Năm
+                            </button>
                             <button type="button" id="stat-mode-all" onclick="setAdminStatsMode('all')"
-                                    class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 transition">
+                                    class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-teal-700 whitespace-nowrap transition">
                                 Toàn bộ
                             </button>
                         </div>
 
-                        <!-- Điều hướng Tuần trước / Tháng trước - Chọn ngày - Hiện tại -->
+                        <!-- Điều hướng Trước - Chọn ngày - Sau - Hiện tại -->
                         <div id="stat-nav-controls" class="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
                             <button type="button" onclick="shiftAdminStatsPeriod(-1)"
-                                    class="px-2.5 py-1.5 rounded-lg hover:bg-white font-bold text-slate-700 flex items-center gap-0.5 transition">
+                                    class="px-2.5 py-1.5 rounded-lg hover:bg-white font-bold text-slate-700 flex items-center gap-0.5 whitespace-nowrap transition">
                                 <span class="material-symbols-outlined text-base">chevron_left</span>
                                 <span>Trước</span>
                             </button>
                             <input id="stat-ref-date" type="date" onchange="onAdminStatsDatePicked(this.value)"
                                    class="h-8 px-2 rounded-lg border-slate-300 bg-white text-xs font-bold text-slate-800"/>
                             <button type="button" onclick="shiftAdminStatsPeriod(1)"
-                                    class="px-2.5 py-1.5 rounded-lg hover:bg-white font-bold text-slate-700 flex items-center gap-0.5 transition">
+                                    class="px-2.5 py-1.5 rounded-lg hover:bg-white font-bold text-slate-700 flex items-center gap-0.5 whitespace-nowrap transition">
                                 <span>Sau</span>
                                 <span class="material-symbols-outlined text-base">chevron_right</span>
                             </button>
                             <button type="button" onclick="resetAdminStatsToday()"
-                                    class="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white font-bold transition">
+                                    class="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white font-bold whitespace-nowrap transition">
                                 Hiện tại
                             </button>
                         </div>
 
                         <button type="button" onclick="exportAdminStatisticsExcel()"
-                                class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition">
+                                class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs whitespace-nowrap transition">
                             <span class="material-symbols-outlined text-base">table_view</span>
                             <span>Xuất Excel</span>
+                        </button>
+
+                        <button type="button" onclick="exportAdminStatisticsPdf()"
+                                class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs whitespace-nowrap transition">
+                            <span class="material-symbols-outlined text-base">picture_as_pdf</span>
+                            <span>Xuất PDF</span>
                         </button>
                     </div>
                 </div>
@@ -221,13 +231,13 @@
 
             <!-- 6 Thẻ KPI Tổng Hợp Trong Kỳ -->
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
+                <div class="bg-white p-5 rounded-2xl border border-emerald-200 card-shadow flex items-center justify-between gap-3">
                     <div>
-                        <span class="text-xs font-bold text-slate-500 uppercase">Doanh Thu Đã Thu (Trong Kỳ)</span>
-                        <div id="stat-total-revenue" class="font-heading text-2xl font-extrabold text-rose-600 mt-1">0đ</div>
+                        <span class="text-xs font-bold text-emerald-700 uppercase">Số Tiền Bệnh Viện Kiếm Được (Đã Thu)</span>
+                        <div id="stat-total-revenue" class="font-heading text-2xl font-extrabold text-emerald-700 mt-1">0đ</div>
                         <p id="stat-revenue-sub" class="text-[11px] text-slate-500 font-semibold mt-1">BHYT: 0đ • BN trả: 0đ</p>
                     </div>
-                    <div class="w-12 h-12 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center shrink-0">
+                    <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
                         <span class="material-symbols-outlined text-2xl">payments</span>
                     </div>
                 </div>
@@ -235,10 +245,10 @@
                 <div class="bg-white p-5 rounded-2xl border border-slate-200/80 card-shadow flex items-center justify-between gap-3">
                     <div>
                         <span class="text-xs font-bold text-slate-500 uppercase">Lượt Khám & Bệnh Nhân</span>
-                        <div id="stat-total-records" class="font-heading text-3xl font-extrabold text-emerald-600 mt-1">0</div>
+                        <div id="stat-total-records" class="font-heading text-3xl font-extrabold text-teal-600 mt-1">0</div>
                         <p id="stat-records-sub" class="text-[11px] text-slate-500 font-semibold mt-1">0 bệnh nhân • 0 hoàn tất</p>
                     </div>
-                    <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                    <div class="w-12 h-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
                         <span class="material-symbols-outlined text-2xl">folder_shared</span>
                     </div>
                 </div>
@@ -290,42 +300,249 @@
                 </div>
             </div>
 
-            <!-- 4 Thẻ Xếp Hạng Dẫn Đầu (Top 1 Highlights) -->
+            <!-- ================================================================= -->
+            <!-- KHỐI PHÂN TÍCH RÕ RÀNG SỐ TIỀN BỆNH VIỆN KIẾM ĐƯỢC TRONG KỲ       -->
+            <!-- ================================================================= -->
+            <div class="bg-white rounded-2xl p-6 border border-emerald-200 card-shadow space-y-5">
+                <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                    <div class="space-y-1">
+                        <div class="flex items-center gap-2">
+                            <span class="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                                <span class="material-symbols-outlined text-xl">account_balance</span>
+                            </span>
+                            <div>
+                                <h3 class="font-heading font-extrabold text-base sm:text-lg text-slate-900 uppercase">
+                                    Chi Tiết Số Tiền Bệnh Viện Kiếm Được (Đã Quyết Toán)
+                                </h3>
+                                <p class="text-[11px] text-slate-500">
+                                    Tổng tiền bệnh viện thu về = Thực thu trực tiếp từ Bệnh nhân + Quỹ Bảo hiểm Y tế chi trả (không gồm các khoản chưa thu)
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="text-left sm:text-right">
+                        <div class="flex flex-wrap items-center sm:justify-end gap-2">
+                            <span id="stat-collection-rate-badge" class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-[11px]">
+                                Tỷ lệ thu: 100%
+                            </span>
+                            <span id="stat-earned-hd-count" class="px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-bold text-[11px]">
+                                0 hóa đơn đã thu
+                            </span>
+                        </div>
+                        <div id="stat-earned-total-big" class="font-heading text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-1.5">
+                            0 VNĐ
+                        </div>
+                        <div id="stat-earned-words" class="text-[11px] italic font-semibold text-slate-500 mt-0.5">
+                            Bằng chữ: Không đồng
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3 Cột phân tích chi tiết: Nguồn chi trả • Nhóm dịch vụ tạo tiền • Đối chiếu khoản chưa thu -->
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+
+                    <!-- Cột 1 (5/12): Nguồn chi trả tạo nên số tiền kiếm được -->
+                    <div class="lg:col-span-5 p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-3">
+                        <div class="flex items-center justify-between border-b border-emerald-200/80 pb-2">
+                            <span class="font-extrabold text-emerald-950 uppercase">1. Nguồn Chi Trả (Đã Quyết Toán)</span>
+                            <span class="text-[10.5px] font-bold text-emerald-700">Cộng lại = 100% Tiền kiếm được</span>
+                        </div>
+
+                        <div class="space-y-2.5">
+                            <div class="p-3 rounded-xl bg-white border border-emerald-200/80 space-y-1.5">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-slate-800">A. Thực thu trực tiếp từ Bệnh nhân</span>
+                                    <span id="stat-earned-bn-pct" class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold text-[10px]">0%</span>
+                                </div>
+                                <div id="stat-earned-bn" class="font-heading text-lg font-extrabold text-sky-700">0 VNĐ</div>
+                                <div class="pt-1.5 border-t border-slate-100 space-y-1 text-[11px] text-slate-600">
+                                    <div class="flex items-center justify-between">
+                                        <span>• Chuyển khoản VietQR (<span id="stat-earned-vietqr-cnt">0</span> HĐ):</span>
+                                        <b id="stat-earned-vietqr" class="text-slate-800">0đ</b>
+                                    </div>
+                                    <div class="flex items-center justify-between">
+                                        <span>• Tiền mặt tại Quầy P104 (<span id="stat-earned-cash-cnt">0</span> HĐ):</span>
+                                        <b id="stat-earned-cash" class="text-slate-800">0đ</b>
+                                    </div>
+                                    <div class="flex items-center justify-between">
+                                        <span>• Ví điện tử VNeID (<span id="stat-earned-vneid-cnt">0</span> HĐ):</span>
+                                        <b id="stat-earned-vneid" class="text-slate-800">0đ</b>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="p-3 rounded-xl bg-white border border-teal-200/80 flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="font-bold text-slate-800">B. Quỹ Bảo Hiểm Y Tế chi trả (80%)</div>
+                                    <div class="text-[11px] text-slate-500">Quyết toán từ Quỹ BHYT cho các HĐ đã thu</div>
+                                </div>
+                                <div class="text-right shrink-0">
+                                    <div id="stat-earned-bhyt" class="font-heading text-base font-extrabold text-teal-700">0 VNĐ</div>
+                                    <span id="stat-earned-bhyt-pct" class="inline-block px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 font-bold text-[10px]">0%</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Cột 2 (4/12): Số tiền kiếm được theo nhóm dịch vụ -->
+                    <div class="lg:col-span-4 p-4 rounded-xl bg-sky-50/60 border border-sky-200 space-y-3">
+                        <div class="flex items-center justify-between border-b border-sky-200/80 pb-2">
+                            <span class="font-extrabold text-sky-950 uppercase">2. Nguồn Tiền Theo Dịch Vụ</span>
+                            <span class="text-[10.5px] font-bold text-sky-700">Khám • CLS • Thuốc</span>
+                        </div>
+
+                        <div class="space-y-2">
+                            <div class="p-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="font-bold text-slate-800">Tiền khám lâm sàng</div>
+                                    <div class="text-[10.5px] text-slate-500">Công khám chuyên khoa</div>
+                                </div>
+                                <div class="text-right">
+                                    <div id="stat-srv-kham" class="font-extrabold text-teal-700">0đ</div>
+                                    <span id="stat-srv-kham-pct" class="text-[10px] font-bold text-slate-400">0%</span>
+                                </div>
+                            </div>
+
+                            <div class="p-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="font-bold text-slate-800">Dịch vụ Cận lâm sàng (CLS)</div>
+                                    <div class="text-[10.5px] text-slate-500">Xét nghiệm, Siêu âm, XQ, CT, MRI...</div>
+                                </div>
+                                <div class="text-right">
+                                    <div id="stat-srv-cls" class="font-extrabold text-indigo-700">0đ</div>
+                                    <span id="stat-srv-cls-pct" class="text-[10px] font-bold text-slate-400">0%</span>
+                                </div>
+                            </div>
+
+                            <div class="p-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="font-bold text-slate-800">Tiền thuốc xuất kho BHYT</div>
+                                    <div class="text-[10.5px] text-slate-500">Không gồm thuốc hết kho mua ngoài (0đ)</div>
+                                </div>
+                                <div class="text-right">
+                                    <div id="stat-srv-thuoc" class="font-extrabold text-emerald-700">0đ</div>
+                                    <span id="stat-srv-thuoc-pct" class="text-[10px] font-bold text-slate-400">0%</span>
+                                </div>
+                            </div>
+
+                            <div id="stat-srv-khac-row" class="hidden p-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2">
+                                <span class="font-bold text-slate-700">Khoản thu dịch vụ khác</span>
+                                <b id="stat-srv-khac" class="text-slate-800">0đ</b>
+                            </div>
+
+                            <div class="pt-2 border-t border-sky-200/80 flex items-center justify-between font-extrabold text-slate-900">
+                                <span>Tổng cộng đã thu:</span>
+                                <span id="stat-srv-total-check" class="text-emerald-700 text-sm">0 VNĐ</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Cột 3 (3/12): Khoản chưa thu & Hiệu suất thu ngân -->
+                    <div class="lg:col-span-3 p-4 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-col justify-between space-y-3">
+                        <div class="space-y-2.5">
+                            <div class="border-b border-amber-200/80 pb-2">
+                                <span class="font-extrabold text-amber-950 uppercase block">3. Chưa Thu & Đối Chiếu</span>
+                                <span class="text-[10.5px] text-amber-800 font-semibold">Tách riêng, chưa tính vào tiền đã kiếm</span>
+                            </div>
+
+                            <div class="p-3 rounded-xl bg-white border border-amber-200 space-y-1">
+                                <div class="text-[11px] font-bold text-amber-800">Tổng khoản chưa thu:</div>
+                                <div id="stat-unpaid-total" class="font-heading text-lg font-extrabold text-rose-600">0 VNĐ</div>
+                                <div id="stat-unpaid-hd-detail" class="text-[11px] text-slate-600">• Hóa đơn chờ thu: 0đ (0 HĐ)</div>
+                                <div id="stat-unpaid-cls-detail" class="text-[11px] text-slate-600">• Chỉ định CLS chưa nộp: 0đ (0 CĐ)</div>
+                            </div>
+                        </div>
+
+                        <div class="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5 text-[11px]">
+                            <div class="flex items-center justify-between">
+                                <span class="text-slate-600 font-semibold">Tổng phát sinh kỳ:</span>
+                                <b id="stat-grand-generated" class="text-slate-900">0đ</b>
+                            </div>
+                            <div class="flex items-center justify-between">
+                                <span class="text-slate-600 font-semibold">Bình quân / HĐ đã thu:</span>
+                                <b id="stat-avg-per-invoice" class="text-teal-700">0đ</b>
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+
+                <!-- Bảng chi tiết các hóa đơn đã thu tạo nên số tiền kiếm được -->
+                <div class="pt-2 border-t border-slate-100 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h4 class="font-heading font-bold text-sm text-teal-900">
+                            Chi Tiết Hóa Đơn Đã Thu Trong Kỳ (<span id="stat-paid-invoices-count">0</span> hóa đơn)
+                        </h4>
+                        <span class="text-[11px] text-slate-500">
+                            Tất cả số liệu trên được ghi chi tiết vào bản xuất Excel & PDF
+                        </span>
+                    </div>
+                    <div class="overflow-x-auto max-h-72 overflow-y-auto rounded-xl border border-slate-200">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead class="sticky top-0 bg-slate-100 z-10">
+                                <tr class="text-slate-700 uppercase font-bold border-b border-slate-200">
+                                    <th class="p-2.5">Mã HĐ / Hồ sơ</th>
+                                    <th class="p-2.5">Bệnh nhân</th>
+                                    <th class="p-2.5">Khoa / Đợt thu</th>
+                                    <th class="p-2.5">Phương thức</th>
+                                    <th class="p-2.5 text-right">BHYT chi trả</th>
+                                    <th class="p-2.5 text-right">BN thực trả</th>
+                                    <th class="p-2.5 text-right">Tổng tiền kiếm được</th>
+                                    <th class="p-2.5">Thời gian thu</th>
+                                </tr>
+                            </thead>
+                            <tbody id="stat-paid-invoices-tbody" class="divide-y divide-slate-200 bg-white"></tbody>
+                            <tfoot id="stat-paid-invoices-tfoot" class="bg-emerald-50 border-t-2 border-emerald-500 font-extrabold text-emerald-950"></tfoot>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 4 Thẻ Xếp Hạng Dẫn Đầu -->
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-                <div class="p-4 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white shadow-sm space-y-1">
-                    <div class="text-[10px] font-bold uppercase tracking-wider text-teal-100 flex items-center gap-1">
-                        <span class="material-symbols-outlined text-sm">workspace_premium</span>
-                        <span>Khoa Nhiều Bệnh Nhân Nhất</span>
+                <div class="bg-white p-4 rounded-2xl border border-slate-200/80 card-shadow flex items-start justify-between gap-3">
+                    <div class="min-w-0 space-y-1">
+                        <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500 block">Khoa Nhiều Bệnh Nhân Nhất</span>
+                        <div id="hl-top-patient-dept-name" class="font-heading font-bold text-sm text-slate-800 leading-snug">Chưa có dữ liệu</div>
+                        <div id="hl-top-patient-dept-meta" class="text-[11px] text-slate-500 font-medium">--</div>
                     </div>
-                    <div id="hl-top-patient-dept-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
-                    <div id="hl-top-patient-dept-meta" class="text-[11px] text-teal-50 font-semibold">--</div>
+                    <div class="w-9 h-9 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-lg">workspace_premium</span>
+                    </div>
                 </div>
 
-                <div class="p-4 rounded-2xl bg-gradient-to-br from-sky-600 to-indigo-600 text-white shadow-sm space-y-1">
-                    <div class="text-[10px] font-bold uppercase tracking-wider text-sky-100 flex items-center gap-1">
-                        <span class="material-symbols-outlined text-sm">calendar_clock</span>
-                        <span>Khoa Đặt Lịch Nhiều Nhất</span>
+                <div class="bg-white p-4 rounded-2xl border border-slate-200/80 card-shadow flex items-start justify-between gap-3">
+                    <div class="min-w-0 space-y-1">
+                        <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500 block">Khoa Đặt Lịch Nhiều Nhất</span>
+                        <div id="hl-top-booking-dept-name" class="font-heading font-bold text-sm text-slate-800 leading-snug">Chưa có dữ liệu</div>
+                        <div id="hl-top-booking-dept-meta" class="text-[11px] text-slate-500 font-medium">--</div>
                     </div>
-                    <div id="hl-top-booking-dept-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
-                    <div id="hl-top-booking-dept-meta" class="text-[11px] text-sky-50 font-semibold">--</div>
+                    <div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-lg">calendar_clock</span>
+                    </div>
                 </div>
 
-                <div class="p-4 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-sm space-y-1">
-                    <div class="text-[10px] font-bold uppercase tracking-wider text-amber-100 flex items-center gap-1">
-                        <span class="material-symbols-outlined text-sm">vaccines</span>
-                        <span>Thuốc Dùng Nhiều Nhất</span>
+                <div class="bg-white p-4 rounded-2xl border border-slate-200/80 card-shadow flex items-start justify-between gap-3">
+                    <div class="min-w-0 space-y-1">
+                        <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500 block">Thuốc Dùng Nhiều Nhất</span>
+                        <div id="hl-top-med-name" class="font-heading font-bold text-sm text-slate-800 leading-snug">Chưa có dữ liệu</div>
+                        <div id="hl-top-med-meta" class="text-[11px] text-slate-500 font-medium">--</div>
                     </div>
-                    <div id="hl-top-med-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
-                    <div id="hl-top-med-meta" class="text-[11px] text-amber-50 font-semibold">--</div>
+                    <div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-lg">vaccines</span>
+                    </div>
                 </div>
 
-                <div class="p-4 rounded-2xl bg-gradient-to-br from-purple-600 to-fuchsia-600 text-white shadow-sm space-y-1">
-                    <div class="text-[10px] font-bold uppercase tracking-wider text-purple-100 flex items-center gap-1">
-                        <span class="material-symbols-outlined text-sm">biotech</span>
-                        <span>Dịch Vụ CLS Phổ Biến Nhất</span>
+                <div class="bg-white p-4 rounded-2xl border border-slate-200/80 card-shadow flex items-start justify-between gap-3">
+                    <div class="min-w-0 space-y-1">
+                        <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500 block">Dịch Vụ CLS Phổ Biến Nhất</span>
+                        <div id="hl-top-cls-name" class="font-heading font-bold text-sm text-slate-800 leading-snug">Chưa có dữ liệu</div>
+                        <div id="hl-top-cls-meta" class="text-[11px] text-slate-500 font-medium">--</div>
                     </div>
-                    <div id="hl-top-cls-name" class="font-heading font-extrabold text-sm leading-snug">Chưa có dữ liệu</div>
-                    <div id="hl-top-cls-meta" class="text-[11px] text-purple-50 font-semibold">--</div>
+                    <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined text-lg">biotech</span>
+                    </div>
                 </div>
             </div>
 
@@ -335,7 +552,7 @@
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <div>
                             <h3 class="font-heading font-bold text-base text-slate-800">Biểu Đồ Doanh Thu & Lượt Khám Bệnh</h3>
-                            <p class="text-[11px] text-slate-500">So sánh tổng tiền thu được (VNĐ) và lưu lượng khám chữa bệnh theo từng mốc thời gian</p>
+                            <p class="text-[11px] text-slate-500">So sánh tổng tiền bệnh viện kiếm được (VNĐ) và lưu lượng khám chữa bệnh theo từng mốc thời gian</p>
                         </div>
                         <div class="flex items-center gap-3 text-[11px] font-bold">
                             <span id="stat-dot1-pill" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700">Đợt 1 (CLS): 0đ</span>
@@ -349,8 +566,8 @@
 
                 <div class="lg:col-span-4 bg-white rounded-2xl p-5 border border-slate-200/80 card-shadow space-y-3">
                     <div>
-                        <h3 class="font-heading font-bold text-base text-slate-800">Cơ Cấu Doanh Thu Viện Phí</h3>
-                        <p class="text-[11px] text-slate-500">Tỷ trọng BHYT chi trả (80%) & phương thức thanh toán</p>
+                        <h3 class="font-heading font-bold text-base text-slate-800">Cơ Cấu Số Tiền Kiếm Được</h3>
+                        <p class="text-[11px] text-slate-500">Tỷ trọng BHYT chi trả (80%), Bệnh nhân trả và Khoản chưa thu</p>
                     </div>
                     <div class="h-52">
                         <canvas id="chart-revenue-breakdown"></canvas>
@@ -395,7 +612,7 @@
                                     <th class="p-2.5 text-center">Lượt khám</th>
                                     <th class="p-2.5 text-center">Bệnh nhân</th>
                                     <th class="p-2.5 text-center">Đặt lịch</th>
-                                    <th class="p-2.5 text-right">Doanh thu</th>
+                                    <th class="p-2.5 text-right">Tiền kiếm được</th>
                                 </tr>
                             </thead>
                             <tbody id="stat-dept-ranking-tbody" class="divide-y divide-slate-200"></tbody>
@@ -501,6 +718,7 @@
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <!-- 1. Danh Sách Chuyên Khoa -->
                 <div class="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 card-shadow space-y-4">
                     <h3 class="font-heading font-bold text-base text-teal-700">1. Danh Sách Chuyên Khoa</h3>
                     <form id="admin-dept-form" onsubmit="submitSaveDepartment(event)" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
@@ -530,9 +748,26 @@
                         </div>
                     </form>
 
+                    <!-- Thanh tìm kiếm Chuyên khoa -->
+                    <div class="flex items-center gap-2 text-xs">
+                        <div class="relative flex-1">
+                            <span class="material-symbols-outlined text-slate-400 text-base absolute left-2.5 top-2">search</span>
+                            <input id="admin-dept-search" type="text" oninput="renderDepartmentsList()"
+                                   placeholder="Tìm mã khoa, tên chuyên khoa, mô tả..."
+                                   class="w-full h-9 pl-8 pr-3 rounded-lg border-slate-300 bg-slate-50 focus:bg-white text-xs focus:border-teal-600"/>
+                        </div>
+                        <button type="button" onclick="clearAdminDeptSearch()"
+                                class="h-9 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs shrink-0 transition"
+                                title="Xóa từ khóa tìm kiếm">
+                            Xóa lọc
+                        </button>
+                        <span id="admin-dept-search-count" class="px-2 py-1 rounded-lg bg-teal-50 text-teal-800 font-bold text-[11px] shrink-0">0</span>
+                    </div>
+
                     <div id="admin-departments-list" class="space-y-2.5 max-h-[460px] overflow-y-auto pr-1"></div>
                 </div>
 
+                <!-- 2. Danh Sách Phòng Chức Năng -->
                 <div class="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 card-shadow space-y-4">
                     <h3 class="font-heading font-bold text-base text-sky-700">2. Danh Sách Phòng Chức Năng</h3>
                     <form id="admin-room-form" onsubmit="submitSaveRoom(event)" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
@@ -570,6 +805,30 @@
                         </div>
                     </form>
 
+                    <!-- Thanh tìm kiếm & lọc Phòng chức năng -->
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <div class="relative flex-1 min-w-[200px]">
+                            <span class="material-symbols-outlined text-slate-400 text-base absolute left-2.5 top-2">search</span>
+                            <input id="admin-room-search" type="text" oninput="renderRoomsTable()"
+                                   placeholder="Tìm số phòng, mã phòng, tên phòng, chuyên khoa..."
+                                   class="w-full h-9 pl-8 pr-3 rounded-lg border-slate-300 bg-slate-50 focus:bg-white text-xs focus:border-sky-600"/>
+                        </div>
+                        <select id="admin-room-type-filter" onchange="renderRoomsTable()"
+                                class="h-9 px-2.5 rounded-lg border-slate-300 bg-white text-xs font-semibold text-slate-700">
+                            <option value="ALL">-- Tất cả loại phòng --</option>
+                            <option value="PhongKhamBS">Phòng Khám Bác Sĩ</option>
+                            <option value="PhongCLS">Phòng Cận Lâm Sàng</option>
+                            <option value="TiepDon_SinhHieu">Tiếp Đón & Sinh Hiệu</option>
+                            <option value="KeToan">Quầy Thu Ngân - Kế Toán</option>
+                            <option value="Duoc">Quầy Dược - Cấp Thuốc</option>
+                        </select>
+                        <button type="button" onclick="clearAdminRoomSearch()"
+                                class="h-9 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs shrink-0 transition">
+                            Xóa lọc
+                        </button>
+                        <span id="admin-room-search-count" class="px-2 py-1 rounded-lg bg-sky-50 text-sky-800 font-bold text-[11px] shrink-0">0</span>
+                    </div>
+
                     <div class="overflow-x-auto max-h-[460px] overflow-y-auto">
                         <table class="w-full text-left border-collapse text-xs">
                             <thead class="sticky top-0 bg-slate-100 z-10">
@@ -598,6 +857,7 @@
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <!-- 1. Kho Thuốc BHYT -->
                 <div class="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 card-shadow space-y-4">
                     <h3 class="font-heading font-bold text-base text-teal-700">1. Kho Thuốc BHYT</h3>
                     <form id="admin-med-form" onsubmit="submitSaveMedicine(event)" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
@@ -635,6 +895,28 @@
                         </div>
                     </form>
 
+                    <!-- Thanh tìm kiếm & lọc Kho thuốc -->
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <div class="relative flex-1 min-w-[200px]">
+                            <span class="material-symbols-outlined text-slate-400 text-base absolute left-2.5 top-2">search</span>
+                            <input id="admin-med-search" type="text" oninput="renderMedicinesTable()"
+                                   placeholder="Tìm mã thuốc, tên thuốc, hoạt chất, ĐVT..."
+                                   class="w-full h-9 pl-8 pr-3 rounded-lg border-slate-300 bg-slate-50 focus:bg-white text-xs focus:border-teal-600"/>
+                        </div>
+                        <select id="admin-med-stock-filter" onchange="renderMedicinesTable()"
+                                class="h-9 px-2.5 rounded-lg border-slate-300 bg-white text-xs font-semibold text-slate-700">
+                            <option value="ALL">-- Tất cả tồn kho --</option>
+                            <option value="OUT">Hết kho (= 0)</option>
+                            <option value="LOW">Sắp hết (< 50)</option>
+                            <option value="IN">Còn hàng (> 0)</option>
+                        </select>
+                        <button type="button" onclick="clearAdminMedSearch()"
+                                class="h-9 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs shrink-0 transition">
+                            Xóa lọc
+                        </button>
+                        <span id="admin-med-search-count" class="px-2 py-1 rounded-lg bg-teal-50 text-teal-800 font-bold text-[11px] shrink-0">0</span>
+                    </div>
+
                     <div class="overflow-x-auto max-h-[460px] overflow-y-auto">
                         <table class="w-full text-left border-collapse text-xs">
                             <thead class="sticky top-0 bg-slate-100 z-10">
@@ -652,6 +934,7 @@
                     </div>
                 </div>
 
+                <!-- 2. Dịch Vụ Cận Lâm Sàng -->
                 <div class="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 card-shadow space-y-4">
                     <h3 class="font-heading font-bold text-base text-sky-700">2. Dịch Vụ Cận Lâm Sàng</h3>
                     <form id="admin-cls-form" onsubmit="submitSaveClsService(event)" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
@@ -674,6 +957,21 @@
                             <button type="button" onclick="resetClsServiceForm()" class="px-3 py-2 rounded-lg bg-slate-200 text-slate-700 font-bold">Mới</button>
                         </div>
                     </form>
+
+                    <!-- Thanh tìm kiếm Dịch vụ CLS -->
+                    <div class="flex items-center gap-2 text-xs">
+                        <div class="relative flex-1">
+                            <span class="material-symbols-outlined text-slate-400 text-base absolute left-2.5 top-2">search</span>
+                            <input id="admin-cls-search" type="text" oninput="renderClsServicesList()"
+                                   placeholder="Tìm mã DV CLS, tên dịch vụ, phòng (P201...)..."
+                                   class="w-full h-9 pl-8 pr-3 rounded-lg border-slate-300 bg-slate-50 focus:bg-white text-xs focus:border-sky-600"/>
+                        </div>
+                        <button type="button" onclick="clearAdminClsSearch()"
+                                class="h-9 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs shrink-0 transition">
+                            Xóa lọc
+                        </button>
+                        <span id="admin-cls-search-count" class="px-2 py-1 rounded-lg bg-sky-50 text-sky-800 font-bold text-[11px] shrink-0">0</span>
+                    </div>
 
                     <div id="admin-cls-services-list" class="space-y-2.5 max-h-[460px] overflow-y-auto pr-1"></div>
                 </div>
@@ -765,9 +1063,100 @@
         </section>
 
         <!-- SECTION 7: GIÁM SÁT HỒ SƠ BỆNH ÁN & VIỆN PHÍ -->
-        <section id="admin-sec-records" class="hidden space-y-6">
-            <div class="border-b border-slate-200 pb-4">
-                <h2 class="font-heading text-2xl font-extrabold text-slate-800">Giám Sát Hồ Sơ Bệnh Án & Hóa Đơn Viện Phí</h2>
+        <section id="admin-sec-records" class="hidden space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                <div>
+                    <h2 class="font-heading text-2xl font-extrabold text-slate-800">Giám Sát Hồ Sơ Bệnh Án & Hóa Đơn Viện Phí</h2>
+                    <p class="text-xs text-slate-500 mt-0.5">Tra cứu bệnh án theo tên, CCCD/VNeID, mã hồ sơ, chuyên khoa, trạng thái, ngày/tháng và xem đầy đủ chi tiết hồ sơ</p>
+                </div>
+                <span id="admin-records-count-badge" class="px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-800 font-bold text-xs">
+                    0 hồ sơ
+                </span>
+            </div>
+
+            <!-- Thanh lọc kỳ thời gian (Ngày / Tuần / Tháng / Năm) & Bộ lọc tìm kiếm đa điều kiện -->
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 card-shadow space-y-3 text-xs">
+                <div class="p-3 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex flex-wrap items-center gap-2.5">
+                        <span class="font-extrabold text-teal-950 uppercase flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-base text-teal-700">calendar_month</span>
+                            <span>Lọc theo thời gian:</span>
+                        </span>
+                        <select id="admin-rec-period-type" onchange="onAdminRecordsPeriodTypeChange()"
+                                class="h-9 px-3 rounded-lg border-teal-300 bg-white text-xs font-bold text-teal-800">
+                            <option value="ALL">Tất cả thời gian</option>
+                            <option value="DAY">Theo ngày</option>
+                            <option value="WEEK">Theo tuần</option>
+                            <option value="MONTH">Theo tháng</option>
+                            <option value="YEAR">Theo năm</option>
+                        </select>
+
+                        <div id="admin-rec-day-wrap" class="hidden flex items-center gap-2">
+                            <span class="text-slate-600 font-semibold">Chọn ngày:</span>
+                            <input id="admin-rec-day-val" type="date" onchange="renderAllRecordsTable(true)"
+                                   class="h-9 px-2.5 rounded-lg border-teal-300 bg-white text-xs font-semibold text-slate-800"/>
+                        </div>
+
+                        <div id="admin-rec-week-wrap" class="hidden flex items-center gap-2">
+                            <span class="text-slate-600 font-semibold">Ngày trong tuần:</span>
+                            <input id="admin-rec-week-date" type="date" onchange="renderAllRecordsTable(true)"
+                                   class="h-9 px-2.5 rounded-lg border-teal-300 bg-white text-xs font-semibold text-slate-800"/>
+                        </div>
+
+                        <div id="admin-rec-month-wrap" class="hidden flex items-center gap-2">
+                            <span class="text-slate-600 font-semibold">Chọn tháng:</span>
+                            <input id="admin-rec-month-val" type="month" onchange="renderAllRecordsTable(true)"
+                                   class="h-9 px-2.5 rounded-lg border-teal-300 bg-white text-xs font-semibold text-slate-800"/>
+                        </div>
+
+                        <div id="admin-rec-year-wrap" class="hidden flex items-center gap-2">
+                            <span class="text-slate-600 font-semibold">Chọn năm:</span>
+                            <select id="admin-rec-year-val" onchange="renderAllRecordsTable(true)"
+                                    class="h-9 px-3 rounded-lg border-teal-300 bg-white text-xs font-bold text-slate-800"></select>
+                        </div>
+                    </div>
+
+                    <span id="admin-rec-period-badge" class="px-3 py-1 rounded-full bg-white border border-teal-200 text-teal-800 font-bold text-[11px]">
+                        Kỳ đang xem: Tất cả thời gian
+                    </span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+                    <div class="lg:col-span-5 relative">
+                        <span class="material-symbols-outlined text-slate-400 text-base absolute left-3 top-2.5">search</span>
+                        <input id="admin-rec-search" type="text" oninput="renderAllRecordsTable(true)"
+                               placeholder="Tìm tên BN, CCCD/VNeID, Mã HS, Mã BN, SĐT, BHYT, chẩn đoán, Mã HĐ..."
+                               class="w-full h-10 pl-9 pr-3 rounded-xl border-slate-300 bg-slate-50 focus:bg-white text-xs focus:border-teal-600"/>
+                    </div>
+
+                    <div class="lg:col-span-3">
+                        <select id="admin-rec-dept-filter" onchange="renderAllRecordsTable(true)"
+                                class="w-full h-10 px-3 rounded-xl border-slate-300 bg-white text-xs font-semibold text-slate-700">
+                            <option value="ALL">-- Tất cả chuyên khoa --</option>
+                        </select>
+                    </div>
+
+                    <div class="lg:col-span-2">
+                        <select id="admin-rec-status-filter" onchange="renderAllRecordsTable(true)"
+                                class="w-full h-10 px-3 rounded-xl border-slate-300 bg-white text-xs font-semibold text-slate-700">
+                            <option value="ALL">-- Tất cả trạng thái --</option>
+                            <option value="HoanTat">Đã hoàn tất khám</option>
+                            <option value="ChoKhamBS">Chờ Bác sĩ khám</option>
+                            <option value="ChoBSDocCLS">Chờ BS đọc KQ CLS</option>
+                            <option value="ChoLamCLS">Đang làm CLS</option>
+                            <option value="ChoThuTienCLS">Chờ thu phí CLS</option>
+                            <option value="ChoSinhHieu">Chờ đo sinh hiệu</option>
+                        </select>
+                    </div>
+
+                    <div class="lg:col-span-2">
+                        <button type="button" onclick="clearAdminRecordsFilters()"
+                                class="w-full h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition">
+                            <span class="material-symbols-outlined text-base">filter_alt_off</span>
+                            <span>Đặt lại lọc</span>
+                        </button>
+                    </div>
+                </div>
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200 card-shadow overflow-hidden">
@@ -776,16 +1165,18 @@
                         <thead>
                             <tr class="bg-slate-100 text-slate-700 uppercase font-bold border-b border-slate-200">
                                 <th class="p-3.5">Mã Hồ Sơ</th>
-                                <th class="p-3.5">Bệnh nhân / VNeID / BHYT</th>
-                                <th class="p-3.5">Phòng / Khoa</th>
+                                <th class="p-3.5">Bệnh nhân / CCCD (VNeID) / BHYT</th>
+                                <th class="p-3.5">Phòng / Khoa / Bác sĩ</th>
                                 <th class="p-3.5">Chẩn đoán / Triệu chứng</th>
                                 <th class="p-3.5">Trạng thái Khám</th>
                                 <th class="p-3.5">Viện phí / STK Bệnh viện</th>
+                                <th class="p-3.5 text-right">Thao tác</th>
                             </tr>
                         </thead>
                         <tbody id="admin-all-records-tbody" class="divide-y divide-slate-200"></tbody>
                     </table>
                 </div>
+                <div id="admin-records-pagination" class="hidden px-4 py-3 border-t border-slate-100 bg-slate-50/50"></div>
             </div>
         </section>
 
@@ -861,6 +1252,46 @@
                     <button type="submit" class="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-xs">Lưu Tài Khoản</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- MODAL XEM CHI TIẾT HỒ SƠ BỆNH ÁN (CHẾ ĐỘ CHỈ XEM + XUẤT PDF) -->
+    <div id="admin-record-detail-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+         onclick="if (event.target === this) closeAdminRecordDetailModal()">
+        <div class="bg-white rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-teal-200">
+            <div class="px-6 py-4 bg-gradient-to-r from-teal-700 to-sky-700 text-white flex items-center justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <span class="material-symbols-outlined text-2xl">clinical_notes</span>
+                    <div>
+                        <h3 id="ardm-title" class="font-heading font-extrabold text-base">Chi Tiết Hồ Sơ Bệnh Án</h3>
+                        <p id="ardm-subtitle" class="text-[11px] text-teal-100">Chế độ giám sát • Chỉ xem</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeAdminRecordDetailModal()"
+                        class="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition">
+                    <span class="material-symbols-outlined text-lg">close</span>
+                </button>
+            </div>
+
+            <div id="ardm-body" class="p-6 overflow-y-auto space-y-5 text-xs flex-1 bg-slate-50/60"></div>
+
+            <div class="px-6 py-3.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span class="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                    <span class="material-symbols-outlined text-sm text-sky-600">visibility</span>
+                    Chế độ giám sát toàn diện (Chỉ xem)
+                </span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="ardm-btn-pdf" onclick="printAdminMedicalRecord()"
+                            class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs inline-flex items-center gap-1.5 transition">
+                        <span class="material-symbols-outlined text-sm">picture_as_pdf</span>
+                        <span>In / Xuất PDF</span>
+                    </button>
+                    <button type="button" onclick="closeAdminRecordDetailModal()"
+                            class="px-5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">
+                        Đóng lại
+                    </button>
+                </div>
+            </div>
         </div>
     </div>
 

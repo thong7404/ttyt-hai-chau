@@ -30,7 +30,7 @@ let liveDbData = {
 
 let allSchedulesFromMySql = [];
 let currentDoctorSchedules = [];
-let availableDoctorDatesMap = new Map(); // ymd -> Set(["Sáng", "Chiều", "Đêm"])
+let availableDoctorDatesMap = new Map(); // ymd -> { shifts: Set, hasAvailable: boolean }
 let bookingCalYear = new Date().getFullYear();
 let bookingCalMonth = new Date().getMonth(); // 0 - 11
 
@@ -98,6 +98,7 @@ async function loadHeaderAndFooterHtml() {
         console.error("Không thể tải header.html hoặc footer.html:", err);
     }
 
+    injectHeaderRecordLookupButton();
     renderHeaderAuthStatus();
 }
 
@@ -146,6 +147,17 @@ function formatDisplayDateButton(ymdStr) {
     return `${dd}/${mm}/${yyyy} (${days[d.getDay()]})`;
 }
 
+function isScheduleSlotFull(s) {
+    if (!s) return false;
+    const maxSlots = Math.max(1, Number(s.so_luong_bn_toi_da || 30));
+    const usedSlots = s.so_da_nhan !== undefined
+        ? Number(s.so_da_nhan || 0)
+        : Number(s.so_lich_hen || 0);
+    return Boolean(s.da_kin_lich) || (
+        (s.so_da_nhan !== undefined || s.so_lich_hen !== undefined) && usedSlots >= maxSlots
+    );
+}
+
 /**
  * 5. Đảm bảo ô Ngày hẹn khám luôn có Bộ lịch tháng (Calendar Popover) chọn ngày Bác sĩ trực
  */
@@ -190,10 +202,13 @@ function ensureBookingCalendarDOM() {
 
             <div class="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-500">
                 <span class="inline-flex items-center gap-1">
-                    <span class="w-2.5 h-2.5 rounded-full bg-teal-500 inline-block"></span> Có lịch BS
+                    <span class="w-2.5 h-2.5 rounded-full bg-teal-500 inline-block"></span> Còn chỗ
                 </span>
                 <span class="inline-flex items-center gap-1">
-                    <span class="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block"></span> Không trực (Khóa)
+                    <span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span> Kín lịch
+                </span>
+                <span class="inline-flex items-center gap-1">
+                    <span class="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block"></span> Không trực
                 </span>
             </div>
         </div>
@@ -247,25 +262,39 @@ function renderBookingCalendarGrid() {
 
     for (let day = 1; day <= daysInMonth; day++) {
         const ymd = `${bookingCalYear}-${String(bookingCalMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-        const shiftsSet = availableDoctorDatesMap.get(ymd);
-        const isAvailable = Boolean(shiftsSet && shiftsSet.size > 0);
+        const dateInfo = availableDoctorDatesMap.get(ymd);
+        const hasDuty = Boolean(dateInfo && dateInfo.shifts && dateInfo.shifts.size > 0);
+        const isAllFull = Boolean(dateInfo && !dateInfo.hasAvailable);
         const isSelected = selectedDate === ymd;
         const isToday = ymd === todayStr;
 
-        if (isAvailable) {
-            const shiftsText = Array.from(shiftsSet).join(", ");
-            const btnClass = isSelected
-                ? "bg-teal-600 text-white font-extrabold shadow-sm ring-2 ring-teal-300"
-                : (isToday
-                    ? "bg-emerald-50 hover:bg-teal-600 text-teal-900 hover:text-white font-extrabold border-2 border-teal-500"
-                    : "bg-teal-50/90 hover:bg-teal-600 text-teal-900 hover:text-white font-bold border border-teal-200");
+        if (hasDuty) {
+            const shiftsText = Array.from(dateInfo.shifts).join(", ");
+            let btnClass = "";
+            let dotClass = "";
+            let titleText = `Có lịch trực: ${shiftsText}`;
+
+            if (isAllFull) {
+                titleText = `Đã kín lịch / đủ lượt khám (${shiftsText})`;
+                btnClass = isSelected
+                    ? "bg-rose-600 text-white font-extrabold shadow-sm ring-2 ring-rose-300"
+                    : "bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold border border-rose-200";
+                dotClass = isSelected ? "bg-white" : "bg-rose-500";
+            } else {
+                btnClass = isSelected
+                    ? "bg-teal-600 text-white font-extrabold shadow-sm ring-2 ring-teal-300"
+                    : (isToday
+                        ? "bg-emerald-50 hover:bg-teal-600 text-teal-900 hover:text-white font-extrabold border-2 border-teal-500"
+                        : "bg-teal-50/90 hover:bg-teal-600 text-teal-900 hover:text-white font-bold border border-teal-200");
+                dotClass = isSelected ? "bg-white" : "bg-teal-500";
+            }
 
             cellsHtml += `
                 <button type="button" onclick="selectBookingCalendarDate('${ymd}', true, event)"
-                        title="Có lịch trực: ${shiftsText}"
+                        title="${escapeSafeHtml(titleText)}"
                         class="h-8 rounded-lg text-xs flex flex-col items-center justify-center relative transition ${btnClass}">
                     <span>${day}</span>
-                    <span class="w-1 h-1 rounded-full ${isSelected ? 'bg-white' : 'bg-teal-500'}"></span>
+                    <span class="w-1 h-1 rounded-full ${dotClass}"></span>
                 </button>
             `;
         } else {
@@ -302,6 +331,50 @@ function selectBookingCalendarDate(ymd, shouldClose = true, event = null) {
     onChangeBookingDate();
 }
 
+function renderBookingShiftCapacityNote(shiftOpt = null) {
+    const shiftSelect = document.getElementById("bk-shift");
+    if (!shiftSelect || !shiftSelect.parentElement) return;
+
+    let noteEl = document.getElementById("bk-shift-capacity-note");
+    if (!noteEl) {
+        noteEl = document.createElement("div");
+        noteEl.id = "bk-shift-capacity-note";
+        shiftSelect.insertAdjacentElement("afterend", noteEl);
+    }
+
+    if (!shiftOpt || !shiftOpt.value) {
+        noteEl.className = "hidden";
+        noteEl.innerHTML = "";
+        return;
+    }
+
+    const isFull = shiftOpt.getAttribute("data-is-full") === "1";
+    const used = Number(shiftOpt.getAttribute("data-used") || 0);
+    const max = Math.max(1, Number(shiftOpt.getAttribute("data-max") || 30));
+    const tenBs = shiftOpt.getAttribute("data-ten-bs") || "Bác sĩ đã chọn";
+
+    if (isFull) {
+        noteEl.className = "mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-300 text-rose-700 text-[11px] font-bold leading-snug flex items-start gap-1.5";
+        noteEl.innerHTML = `
+            <span class="material-symbols-outlined text-sm text-rose-600 shrink-0 mt-0.5">block</span>
+            <span>${escapeSafeHtml(tenBs)} đã đủ lượt người khám tối đa (${used}/${max}) trong ca này. Vui lòng chọn bác sĩ, ngày hoặc ca khám khác!</span>
+        `;
+    } else {
+        noteEl.className = "hidden";
+        noteEl.innerHTML = "";
+    }
+}
+
+function onChangeBookingShift() {
+    const shiftSelect = document.getElementById("bk-shift");
+    if (!shiftSelect || shiftSelect.selectedIndex < 0) {
+        renderBookingShiftCapacityNote(null);
+        return;
+    }
+    const opt = shiftSelect.options[shiftSelect.selectedIndex];
+    renderBookingShiftCapacityNote(opt);
+}
+
 function resetBookingDateAndShift(datePlaceholder = "-- Chọn Bác sĩ trước --", shiftPlaceholder = "-- Chọn Ngày khám trước --") {
     ensureBookingCalendarDOM();
     closeBookingCalendarPopover();
@@ -323,12 +396,16 @@ function resetBookingDateAndShift(datePlaceholder = "-- Chọn Bác sĩ trước
         shiftEl.className = "w-full h-10 px-3 rounded-lg border-slate-300 text-xs font-semibold text-slate-700 bg-slate-100 disabled:opacity-75 focus:border-teal-500 focus:ring-teal-500";
         shiftEl.innerHTML = `<option value="">${shiftPlaceholder}</option>`;
     }
+
+    renderBookingShiftCapacityNote(null);
 }
 
 function initBookingDateMin() {
     ensureBookingCalendarDOM();
     const docEl = document.getElementById("bk-doctor");
     if (docEl) docEl.onchange = onChangeBookingDoctor;
+    const shiftEl = document.getElementById("bk-shift");
+    if (shiftEl) shiftEl.onchange = onChangeBookingShift;
     resetBookingDateAndShift();
 }
 
@@ -369,7 +446,6 @@ async function loadLiveDatabaseForHomepage() {
         const rawMeds = data.medicines || [];
         const rawSchedules = Array.isArray(data.schedules) ? data.schedules : [];
 
-        // Tìm phòng chính và danh sách phòng theo khoa
         const primaryRoomByKhoa = {};
         const roomsByKhoa = {};
         rawRooms.forEach(r => {
@@ -381,7 +457,6 @@ async function loadLiveDatabaseForHomepage() {
             }
         });
 
-        // Danh sách chuyên khoa chuẩn từ bảng KHOA + PHONG
         const deptByCode = {};
         const departments = rawDepts.map(d => {
             const mk = String(d.ma_khoa || "");
@@ -405,7 +480,6 @@ async function loadLiveDatabaseForHomepage() {
             return item;
         });
 
-        // Danh sách Bác sĩ đang hoạt động từ bảng NHAN_VIEN + NGUOI_DUNG
         const doctors = [];
         const doctorsByDept = {};
         rawUsers.forEach(u => {
@@ -442,6 +516,7 @@ async function loadLiveDatabaseForHomepage() {
         };
 
         syncBookingDepartmentSelect();
+        syncLookupDepartmentSelect();
         syncHeaderWithMySqlData();
         renderHomepageDynamicStatsText();
         renderHomeDepartmentsFromMySql();
@@ -487,14 +562,10 @@ function syncBookingDepartmentSelect() {
     }
 }
 
-/**
- * Tự động cập nhật thanh Header theo MySQL (Menu Chuyên khoa bỏ số phòng/tiền, Menu Đội ngũ bác sĩ bỏ số lượng BS)
- */
 function syncHeaderWithMySqlData() {
     const headerRoot = document.getElementById("app-header");
     if (!headerRoot || !liveDbData.loaded) return;
 
-    // 1. Cập nhật số lượng bảng thực tế trên thanh Topbar
     if (liveDbData.tablesCount > 0) {
         headerRoot.querySelectorAll("a, span").forEach(el => {
             if (el.children.length === 0 && /22\s*bảng/i.test(el.textContent || "")) {
@@ -503,7 +574,6 @@ function syncHeaderWithMySqlData() {
         });
     }
 
-    // 2. Cập nhật menu xổ xuống "Chuyên khoa" & "Đội ngũ bác sĩ" gọn gàng chỉ hiển thị tên khoa
     const dropdownContainers = headerRoot.querySelectorAll(".group, .relative");
     dropdownContainers.forEach(wrapper => {
         const trigger = wrapper.querySelector(":scope > a, :scope > button");
@@ -728,6 +798,9 @@ function toggleShowAllHomeDoctors() {
 function filterDoctorsByDept(deptCode) {
     const legacyMap = { NOI: "KH001", TMH: "KH002", CLS: "KH003", CXK: "KH004", YHCT: "KH005" };
     activeHomeDoctorDeptFilter = legacyMap[deptCode] || deptCode || "ALL";
+    if (currentHomeMainView === "lookup") {
+        switchHomeMainView("home", { scrollTarget: "#doi-ngu-bac-si", updateUrl: true });
+    }
     renderHomeDoctorsFromMySql();
 }
 
@@ -794,7 +867,7 @@ async function onChangeBookingDepartment() {
 }
 
 /**
- * 8. Khi bệnh nhân chọn Bác sĩ -> Nạp các NGÀY bác sĩ đó làm việc lên lịch tháng & khóa các ngày nghỉ
+ * 8. Khi bệnh nhân chọn Bác sĩ -> Nạp lịch làm việc kèm tình trạng còn chỗ / kín lịch từ MySQL
  */
 async function onChangeBookingDoctor() {
     ensureBookingCalendarDOM();
@@ -813,36 +886,48 @@ async function onChangeBookingDoctor() {
 
     resetBookingDateAndShift("⏳ Đang tải lịch bác sĩ...", "-- Chọn Ngày khám trước --");
 
-    let rawSchedules = [];
-    if (maNhanVien === "ANY") {
-        const selectedDeptOpt = deptSelect && deptSelect.selectedIndex >= 0 ? deptSelect.options[deptSelect.selectedIndex] : null;
-        const maKhoa = selectedDeptOpt ? (selectedDeptOpt.getAttribute("data-ma-khoa") || "") : "";
-        const deptDoctorIds = new Set(((liveDbData.doctorsByDept && liveDbData.doctorsByDept[maKhoa]) || []).map(d => String(d.ma_nhan_vien)));
+    const selectedDeptOpt = deptSelect && deptSelect.selectedIndex >= 0 ? deptSelect.options[deptSelect.selectedIndex] : null;
+    const maKhoa = selectedDeptOpt ? (selectedDeptOpt.getAttribute("data-ma-khoa") || "") : "";
 
-        if (allSchedulesFromMySql.length === 0) {
+    let rawSchedules = [];
+    try {
+        const params = new URLSearchParams();
+        if (maNhanVien === "ANY") {
+            if (maKhoa) params.set("ma_khoa", maKhoa);
+        } else {
+            params.set("ma_nhan_vien", maNhanVien);
+        }
+
+        const res = await fetch(`${INDEX_API.BASE_API_URL}/booking-schedules?${params.toString()}`, {
+            headers: { "Accept": "application/json" }
+        });
+        if (res.ok) {
+            const data = await res.json();
+            if (data.status === "success" && Array.isArray(data.schedules)) {
+                rawSchedules = data.schedules;
+            }
+        }
+    } catch (e) {
+        console.warn("Không gọi được /booking-schedules, dùng dữ liệu lịch dự phòng:", e);
+    }
+
+    // Dự phòng nếu API mới chưa phản hồi
+    if (rawSchedules.length === 0) {
+        if (maNhanVien === "ANY") {
+            const deptDoctorIds = new Set(((liveDbData.doctorsByDept && liveDbData.doctorsByDept[maKhoa]) || []).map(d => String(d.ma_nhan_vien)));
+            rawSchedules = allSchedulesFromMySql.filter(s => deptDoctorIds.has(String(s.ma_nhan_vien)));
+        } else {
             try {
-                const res = await fetch(`${INDEX_API.BASE_API_URL}/schedules/weekly-board`, {
+                const res = await fetch(`${INDEX_API.BASE_API_URL}/schedules/staff/${encodeURIComponent(maNhanVien)}`, {
                     headers: { "Accept": "application/json" }
                 });
                 if (res.ok) {
                     const data = await res.json();
-                    allSchedulesFromMySql = data.lich_lam_viec_tuan || [];
+                    rawSchedules = Array.isArray(data.schedules) ? data.schedules : [];
                 }
-            } catch (e) {}
-        }
-
-        rawSchedules = allSchedulesFromMySql.filter(s => deptDoctorIds.has(String(s.ma_nhan_vien)));
-    } else {
-        try {
-            const res = await fetch(`${INDEX_API.BASE_API_URL}/schedules/staff/${encodeURIComponent(maNhanVien)}`, {
-                headers: { "Accept": "application/json" }
-            });
-            if (res.ok) {
-                const data = await res.json();
-                rawSchedules = Array.isArray(data.schedules) ? data.schedules : [];
+            } catch (e) {
+                rawSchedules = allSchedulesFromMySql.filter(s => String(s.ma_nhan_vien) === String(maNhanVien));
             }
-        } catch (e) {
-            rawSchedules = allSchedulesFromMySql.filter(s => String(s.ma_nhan_vien) === String(maNhanVien));
         }
     }
 
@@ -861,9 +946,13 @@ async function onChangeBookingDoctor() {
     availableDoctorDatesMap = new Map();
     currentDoctorSchedules.forEach(s => {
         if (!availableDoctorDatesMap.has(s.ngay_ymd)) {
-            availableDoctorDatesMap.set(s.ngay_ymd, new Set());
+            availableDoctorDatesMap.set(s.ngay_ymd, { shifts: new Set(), hasAvailable: false });
         }
-        availableDoctorDatesMap.get(s.ngay_ymd).add(s.shiftMeta.shortLabel);
+        const entry = availableDoctorDatesMap.get(s.ngay_ymd);
+        entry.shifts.add(s.shiftMeta.shortLabel);
+        if (!isScheduleSlotFull(s)) {
+            entry.hasAvailable = true;
+        }
     });
 
     if (availableDoctorDatesMap.size === 0) {
@@ -874,12 +963,13 @@ async function onChangeBookingDoctor() {
     displayBtn.disabled = false;
     displayBtn.className = "w-full h-10 px-3 rounded-lg border border-slate-300 text-xs font-bold text-teal-900 bg-white hover:border-teal-500 flex items-center justify-between gap-2 text-left transition focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500";
 
-    const firstAvailableDate = Array.from(availableDoctorDatesMap.keys())[0];
-    selectBookingCalendarDate(firstAvailableDate, false);
+    const allDates = Array.from(availableDoctorDatesMap.keys());
+    const firstPreferredDate = allDates.find(d => availableDoctorDatesMap.get(d)?.hasAvailable) || allDates[0];
+    selectBookingCalendarDate(firstPreferredDate, false);
 }
 
 /**
- * 9. Khi chọn 1 ngày trên lịch -> Chỉ hiển thị đúng CA và KHUNG GIỜ bác sĩ làm việc trong ngày đó
+ * 9. Khi chọn 1 ngày trên lịch -> Hiển thị đúng CA và tình trạng suất khám (Còn chỗ / Đã đủ lượt khám)
  */
 function onChangeBookingDate() {
     const dateHidden = document.getElementById("bk-date");
@@ -892,6 +982,7 @@ function onChangeBookingDate() {
         shiftSelect.disabled = true;
         shiftSelect.className = "w-full h-10 px-3 rounded-lg border-slate-300 text-xs font-semibold text-slate-700 bg-slate-100 disabled:opacity-75 focus:border-teal-500 focus:ring-teal-500";
         shiftSelect.innerHTML = `<option value="">-- Chọn Ngày khám trước --</option>`;
+        renderBookingShiftCapacityNote(null);
         return;
     }
 
@@ -900,38 +991,81 @@ function onChangeBookingDate() {
         shiftSelect.disabled = true;
         shiftSelect.className = "w-full h-10 px-3 rounded-lg border-slate-300 text-xs font-semibold text-slate-700 bg-slate-100 disabled:opacity-75 focus:border-teal-500 focus:ring-teal-500";
         shiftSelect.innerHTML = `<option value="">-- Không có ca khám ngày này --</option>`;
+        renderBookingShiftCapacityNote(null);
         return;
     }
 
     const isAnyDoctor = doctorSelect && doctorSelect.value === "ANY";
-    const uniqueShiftList = [];
-    const seenShiftCodes = new Set();
+    let displayShiftList = [];
 
-    daySchedules.forEach(s => {
-        if (isAnyDoctor) {
-            if (seenShiftCodes.has(s.shiftMeta.code)) return;
-            seenShiftCodes.add(s.shiftMeta.code);
-        }
-        uniqueShiftList.push(s);
-    });
+    if (isAnyDoctor) {
+        // Khi chọn "Bác sĩ bất kỳ": gom theo từng ca, ưu tiên chọn bác sĩ còn chỗ trống
+        const groupedByCode = new Map();
+        daySchedules.forEach(s => {
+            const code = s.shiftMeta.code;
+            if (!groupedByCode.has(code)) groupedByCode.set(code, []);
+            groupedByCode.get(code).push(s);
+        });
+
+        groupedByCode.forEach(group => {
+            const openCand = group.find(item => !isScheduleSlotFull(item));
+            const chosen = openCand || group[0];
+            const totalMax = group.reduce((sum, item) => sum + Math.max(1, Number(item.so_luong_bn_toi_da || 30)), 0);
+            const totalUsed = group.reduce((sum, item) => sum + Number(item.so_da_nhan !== undefined ? item.so_da_nhan : (item.so_lich_hen || 0)), 0);
+            const totalLeft = Math.max(0, totalMax - totalUsed);
+
+            displayShiftList.push({
+                ...chosen,
+                _displayMax: totalMax,
+                _displayUsed: totalUsed,
+                _displayLeft: totalLeft,
+                _isFull: !openCand,
+                _displayDoctorLabel: openCand ? (chosen.ten_nhan_su || "Bác sĩ trực chuyên khoa") : "Tất cả Bác sĩ của chuyên khoa"
+            });
+        });
+    } else {
+        displayShiftList = daySchedules.map(s => {
+            const maxSlots = Math.max(1, Number(s.so_luong_bn_toi_da || 30));
+            const usedSlots = Number(s.so_da_nhan !== undefined ? s.so_da_nhan : (s.so_lich_hen || 0));
+            const leftSlots = s.so_con_lai !== undefined ? Number(s.so_con_lai) : Math.max(0, maxSlots - usedSlots);
+            return {
+                ...s,
+                _displayMax: maxSlots,
+                _displayUsed: usedSlots,
+                _displayLeft: leftSlots,
+                _isFull: isScheduleSlotFull(s),
+                _displayDoctorLabel: s.ten_nhan_su || "Bác sĩ đã chọn"
+            };
+        });
+    }
 
     shiftSelect.disabled = false;
     shiftSelect.className = "w-full h-10 px-3 rounded-lg border-slate-300 text-xs font-bold text-teal-900 bg-white focus:border-teal-500 focus:ring-teal-500";
-    shiftSelect.innerHTML = uniqueShiftList.map(s => {
-        const maxSlots = Number(s.so_luong_bn_toi_da || 35);
-        const booked = Number(s.so_lich_hen || 0);
-        const isFull = s.so_lich_hen !== undefined && (maxSlots - booked) <= 0;
+    shiftSelect.innerHTML = displayShiftList.map(s => {
+        const slotNote = s._isFull ? " — ĐÃ ĐỦ LƯỢT KHÁM" : "";
 
         return `
             <option value="${s.shiftMeta.value}"
                     data-ma-lich-lam="${s.ma_lich_lam || ''}"
                     data-ma-nhan-vien="${s.ma_nhan_vien || ''}"
-                    data-ten-bs="${escapeSafeHtml(s.ten_nhan_su || '')}"
-                    ${isFull ? 'disabled' : ''}>
-                ${s.shiftMeta.value}${isFull ? " (Hết chỗ)" : ""}
+                    data-ten-bs="${escapeSafeHtml(s._displayDoctorLabel || '')}"
+                    data-is-full="${s._isFull ? '1' : '0'}"
+                    data-used="${s._displayUsed}"
+                    data-max="${s._displayMax}"
+                    data-left="${s._displayLeft}">
+                ${s.shiftMeta.value}${slotNote}
             </option>
         `;
     }).join("");
+
+    // Tự động chọn sẵn ca đầu tiên còn chỗ trống (nếu có)
+    const firstOpenIdx = displayShiftList.findIndex(s => !s._isFull);
+    if (firstOpenIdx >= 0) {
+        shiftSelect.selectedIndex = firstOpenIdx;
+    }
+
+    shiftSelect.onchange = onChangeBookingShift;
+    onChangeBookingShift();
 }
 
 /**
@@ -1020,12 +1154,14 @@ function renderHeaderAuthStatus() {
         if (bkPhone && !bkPhone.value) bkPhone.value = user.so_dien_thoai || "";
 
         initUserNotificationBell();
+        updateMyRecordsQuickButtonsVisibility(user);
     } else {
         if (guestZone) guestZone.classList.remove("hidden");
         if (userDropdownWrapper) userDropdownWrapper.classList.add("hidden");
         document.getElementById("header-notif-wrapper")?.remove();
         if (bkName) bkName.value = "";
         if (bkPhone) bkPhone.value = "";
+        updateMyRecordsQuickButtonsVisibility(null);
     }
 }
 
@@ -1036,7 +1172,7 @@ function toggleUserProfileMenu(event) {
 }
 
 // =========================================================================
-// BẢNG YÊU CẦU ĐĂNG NHẬP & BẢNG ĐẶT LỊCH THÀNH CÔNG
+// CÁC HỘP THOẠI THÔNG BÁO (ĐĂNG NHẬP, CẢNH BÁO KÍN LỊCH, ĐẶT LỊCH THÀNH CÔNG)
 // =========================================================================
 function showRequireLoginModal() {
     let modal = document.getElementById("require-login-modal");
@@ -1079,6 +1215,53 @@ function showRequireLoginModal() {
 
 function closeRequireLoginModal() {
     const modal = document.getElementById("require-login-modal");
+    if (modal) {
+        modal.classList.add("hidden");
+        modal.classList.remove("flex");
+    }
+}
+
+function showBookingWarningModal(title, message) {
+    let modal = document.getElementById("booking-warning-modal");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "booking-warning-modal";
+        modal.className = "fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm hidden items-center justify-center p-4";
+        modal.addEventListener("click", (e) => {
+            if (e.target === modal) closeBookingWarningModal();
+        });
+        modal.innerHTML = `
+            <div class="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl border border-rose-200 animate-[fadeIn_0.2s_ease-out]">
+                <div class="bg-gradient-to-r from-rose-600 to-amber-600 text-white px-6 py-5 text-center relative">
+                    <button type="button" onclick="closeBookingWarningModal()"
+                            class="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition">
+                        <span class="material-symbols-outlined text-lg">close</span>
+                    </button>
+                    <div class="w-14 h-14 rounded-full bg-white text-rose-600 flex items-center justify-center mx-auto mb-2 shadow-md">
+                        <span class="material-symbols-outlined text-3xl">event_busy</span>
+                    </div>
+                    <h3 id="bwm-title" class="font-heading font-extrabold text-lg">Thông Báo Đặt Lịch</h3>
+                </div>
+                <div class="p-6 space-y-5 text-center">
+                    <div id="bwm-message" class="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm font-bold leading-relaxed"></div>
+                    <button type="button" onclick="closeBookingWarningModal()"
+                            class="w-full py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs sm:text-sm shadow-md transition">
+                        Đã hiểu • Chọn lịch khác
+                    </button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+    }
+
+    document.getElementById("bwm-title").textContent = title || "Thông Báo Đặt Lịch";
+    document.getElementById("bwm-message").textContent = message || "";
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+}
+
+function closeBookingWarningModal() {
+    const modal = document.getElementById("booking-warning-modal");
     if (modal) {
         modal.classList.add("hidden");
         modal.classList.remove("flex");
@@ -1147,8 +1330,13 @@ async function autoFillHomepageBookingForm(suggestion) {
         selectBookingCalendarDate(suggestion.ngay_hen, true);
     }
     if (shiftEl && suggestion.ca_kham) {
-        const hasSuggestedShift = Array.from(shiftEl.options).some(o => o.value === suggestion.ca_kham && !o.disabled);
-        if (hasSuggestedShift) shiftEl.value = suggestion.ca_kham;
+        const hasSuggestedShift = Array.from(shiftEl.options).some(
+            o => o.value === suggestion.ca_kham && o.getAttribute("data-is-full") !== "1"
+        );
+        if (hasSuggestedShift) {
+            shiftEl.value = suggestion.ca_kham;
+            onChangeBookingShift();
+        }
     }
     if (symptomEl && suggestion.trieu_chung_tom_tat) {
         symptomEl.value = suggestion.trieu_chung_tom_tat;
@@ -1163,9 +1351,15 @@ function scrollAndHighlightBookingForm() {
     const win = document.getElementById("ai-chat-popup");
     if (win) win.classList.add("hidden");
 
+    if (currentHomeMainView === "lookup") {
+        switchHomeMainView("home", { updateUrl: true });
+    }
+
     const bookingBox = document.getElementById("booking-box");
     if (bookingBox) {
-        bookingBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        setTimeout(() => {
+            bookingBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 40);
         bookingBox.classList.add("ring-4", "ring-emerald-400", "transition-all");
         setTimeout(() => {
             bookingBox.classList.remove("ring-4", "ring-emerald-400");
@@ -1182,6 +1376,7 @@ async function saveAppointmentToMySql(bookingPayload) {
     const data = await res.json();
     return {
         ok: res.ok && data.status === "success",
+        is_full: Boolean(data.is_full),
         ma_lich_hen: data.ma_lich_hen,
         message: data.message
     };
@@ -1214,12 +1409,12 @@ async function confirmAiBookingDirectly(cardId) {
     const soDienThoai = phoneInput ? phoneInput.value.trim() : (user.so_dien_thoai || "");
 
     if (!hoTen || !soDienThoai) {
-        alert("⚠️ Vui lòng nhập Họ tên và Số điện thoại trong thẻ đặt lịch để xác nhận!");
+        showBookingWarningModal("Thiếu Thông Tin", "Vui lòng nhập Họ tên và Số điện thoại trong thẻ đặt lịch để xác nhận!");
         return;
     }
 
     if (!date || date < todayStr) {
-        alert(`⚠️ Không thể đặt lịch vào ngày đã qua (${date})!`);
+        showBookingWarningModal("Ngày Không Hợp Lệ", `Không thể đặt lịch vào ngày đã qua (${date})!`);
         dateInput.value = todayStr;
         return;
     }
@@ -1240,7 +1435,10 @@ async function confirmAiBookingDirectly(cardId) {
     try {
         const result = await saveAppointmentToMySql(bookingPayload);
         if (!result.ok) {
-            alert("⚠️ " + (result.message || "Không thể lưu lịch hẹn vào MySQL!"));
+            showBookingWarningModal(
+                result.is_full ? "Bác Sĩ Đã Đủ Lượt Khám" : "Không Thể Đặt Lịch",
+                result.message || "Không thể lưu lịch hẹn vào MySQL!"
+            );
             return;
         }
 
@@ -1264,7 +1462,7 @@ async function confirmAiBookingDirectly(cardId) {
             trieu_chung_ban_dau: symptom
         });
     } catch (e) {
-        alert("⚠️ Không kết nối được tới Server Laravel (Cổng 8000) để lưu lịch hẹn!");
+        showBookingWarningModal("Lỗi Kết Nối", "Không kết nối được tới Server Laravel (Cổng 8000) để lưu lịch hẹn!");
     }
 }
 
@@ -1289,7 +1487,7 @@ async function handleQuickBooking(event) {
     const shiftVal = shiftSelect ? shiftSelect.value : "";
 
     if (!selectedDate || !shiftVal) {
-        alert("⚠️ Vui lòng chọn ngày có lịch làm việc của Bác sĩ và khung giờ khám phù hợp!");
+        showBookingWarningModal("Chưa Chọn Đủ Lịch Khám", "Vui lòng chọn ngày có lịch làm việc của Bác sĩ và khung giờ khám phù hợp!");
         return;
     }
 
@@ -1300,6 +1498,17 @@ async function handleQuickBooking(event) {
     const selectedShiftOpt = shiftSelect && shiftSelect.selectedIndex >= 0
         ? shiftSelect.options[shiftSelect.selectedIndex]
         : null;
+
+    if (selectedShiftOpt && selectedShiftOpt.getAttribute("data-is-full") === "1") {
+        const used = selectedShiftOpt.getAttribute("data-used") || "0";
+        const max = selectedShiftOpt.getAttribute("data-max") || "30";
+        const tenBsFull = selectedShiftOpt.getAttribute("data-ten-bs") || "Bác sĩ đã chọn";
+        showBookingWarningModal(
+            "Bác Sĩ Đã Đủ Lượt Khám",
+            `${tenBsFull} đã đủ lượt người khám tối đa (${used}/${max}) trong ${shiftVal} ngày ${selectedDate}. Vui lòng chọn bác sĩ, ngày hoặc ca khám khác!`
+        );
+        return;
+    }
 
     const deptVal = deptSelect.value;
     const maKhoa = selectedDeptOpt ? (selectedDeptOpt.getAttribute("data-ma-khoa") || null) : null;
@@ -1337,7 +1546,13 @@ async function handleQuickBooking(event) {
     try {
         const result = await saveAppointmentToMySql(bookingPayload);
         if (!result.ok) {
-            alert("⚠️ " + (result.message || "Không thể đặt lịch khám!"));
+            showBookingWarningModal(
+                result.is_full ? "Bác Sĩ Đã Đủ Lượt Khám" : "Không Thể Đặt Lịch",
+                result.message || "Không thể đặt lịch khám!"
+            );
+            if (result.is_full) {
+                await onChangeBookingDoctor();
+            }
             return;
         }
 
@@ -1358,7 +1573,7 @@ async function handleQuickBooking(event) {
         await onChangeBookingDepartment();
         renderHeaderAuthStatus();
     } catch (e) {
-        alert("⚠️ Không kết nối được tới Server Laravel (Cổng 8000)!");
+        showBookingWarningModal("Lỗi Kết Nối", "Không kết nối được tới Server Laravel (Cổng 8000)!");
     }
 }
 
@@ -1595,18 +1810,147 @@ function renderSessionSidebarList() {
     }).join("");
 }
 
-/**
- * Fallback nội bộ chỉ đọc dữ liệu thật đã tải từ MySQL (liveDbData) — tuyệt đối không tự sinh giá/khoa giả
- */
+function getLocalInitialCareGuidance(deptCode) {
+    const map = {
+        KH004: {
+            steps: [
+                "**Nghỉ ngơi và hạn chế vận động mạnh:** Tạm ngừng mang vác nặng hoặc cử động gây tăng đau vùng tay/chân/khớp.",
+                "**Chườm đúng cách:** Nếu mới va chạm hoặc sưng nóng (24–48 giờ đầu), hãy **chườm lạnh 15–20 phút/lần** qua khăn mềm và kê cao vùng đau; nếu đau mỏi âm ỉ kéo dài không sưng nóng, có thể **chườm ấm nhẹ** giúp giãn cơ.",
+                "**Tránh xử trí sai:** Không tự ý nắn bóp mạnh, đắp lá thuốc không rõ nguồn gốc hoặc tự mua thuốc giảm đau/kháng viêm kê đơn khi chưa hỏi ý kiến bác sĩ."
+            ],
+            warning: "Sưng to nhanh, bầm tím lan rộng, biến dạng khớp/xương, tê bì mất cảm giác hoặc không cử động được."
+        },
+        KH002: {
+            steps: [
+                "**Làm dịu vùng họng/mũi:** Súc miệng nước muối sinh lý 0,9% 2–3 lần/ngày và uống nhiều nước ấm.",
+                "**Giữ ấm và nghỉ ngơi:** Giữ ấm cổ, tránh đồ uống lạnh, khói bụi, thuốc lá.",
+                "**Không tự dùng kháng sinh** khi chưa có chẩn đoán và đơn thuốc của bác sĩ."
+            ],
+            warning: "Khó thở, nuốt nghẹn không uống được nước, sốt cao liên tục trên 39°C hoặc ho ra máu."
+        },
+        KH001: {
+            steps: [
+                "**Nghỉ ngơi nơi thoáng mát:** Nằm nghỉ, uống đủ nước hoặc oresol nếu có sốt/mệt mỏi.",
+                "**Theo dõi chỉ số:** Đo nhiệt độ, huyết áp (nếu có máy) và ghi lại diễn tiến triệu chứng.",
+                "**Ăn uống nhẹ nhàng:** Tránh rượu bia, cà phê và không tự ý uống thuốc kê đơn."
+            ],
+            warning: "Đau tức ngực dữ dội, khó thở, yếu liệt tay chân, nói khó, lơ mơ/ngất hoặc sốt cao không hạ."
+        },
+        KH011: {
+            steps: [
+                "**Giữ da sạch và khô thoáng:** Rửa nhẹ bằng nước sạch/nước muối sinh lý, mặc đồ rộng thoáng, tránh gãi gây trầy xước.",
+                "**Ngưng tác nhân nghi ngờ:** Tạm ngưng mỹ phẩm, hóa chất hoặc thức ăn nghi dị ứng; có thể chườm mát giảm ngứa.",
+                "**Không tự ý bôi thuốc corticoid mạnh** hoặc đắp lá dân gian lên vùng da tổn thương."
+            ],
+            warning: "Mề đay lan nhanh toàn thân kèm sưng môi/mắt, khó thở, chóng mặt hoặc tổn thương mưng mủ kèm sốt."
+        },
+        KH009: {
+            steps: [
+                "**Vệ sinh nhẹ nhàng:** Súc miệng bằng nước muối ấm pha loãng sau ăn để làm sạch kẽ răng.",
+                "**Giảm đau tạm thời:** Chườm lạnh ngoài má 10–15 phút, tránh đồ quá nóng/lạnh/cứng bên hàm đau.",
+                "**Không tự chọc ổ sưng** và không tự ý mua kháng sinh."
+            ],
+            warning: "Sưng mặt/má lan rộng, sốt cao, khó há miệng hoặc chảy máu kéo dài không cầm."
+        },
+        KH010: {
+            steps: [
+                "**Cho mắt nghỉ ngơi:** Giảm thời gian nhìn màn hình, rửa nhẹ bằng nước muối sinh lý nhỏ mắt chuyên dụng.",
+                "**Không dụi mắt:** Giữ tay sạch, tháo kính áp tròng (nếu đeo).",
+                "**Không tự ý dùng thuốc nhỏ mắt chứa corticoid** khi chưa có chỉ định của bác sĩ."
+            ],
+            warning: "Giảm/mất thị lực đột ngột, đau nhức mắt dữ dội kèm buồn nôn hoặc dị vật/hóa chất bắn vào mắt."
+        },
+        KH012: {
+            steps: [
+                "**Đặt người bệnh ở tư thế an toàn:** Nằm nơi thoáng khí, nới lỏng quần áo vùng cổ ngực.",
+                "**Gọi hỗ trợ cấp cứu ngay:** Gọi **(0236) 3822 292** hoặc **115**.",
+                "**Không tự ý cho uống nước/thuốc** nếu người bệnh lơ mơ, co giật hoặc khó thở nặng."
+            ],
+            warning: "Cần đưa ngay tới **Khoa Cấp Cứu - Hồi Sức Tích Cực (Phòng P114)**."
+        }
+    };
+    return map[deptCode] || {
+        steps: [
+            "**Nghỉ ngơi và theo dõi:** Tạm ngừng hoạt động gắng sức và ghi chú diễn tiến triệu chứng.",
+            "**Chăm sóc an toàn:** Uống đủ nước, ăn uống nhẹ nhàng và giữ vệ sinh sạch sẽ.",
+            "**Không tự ý mua thuốc kê đơn** trước khi được bác sĩ thăm khám."
+        ],
+        warning: "Triệu chứng tăng nặng nhanh, sốt cao kéo dài, khó thở, đau dữ dội hoặc choáng ngất."
+    };
+}
+
+function detectLocalConfidentialRequest(userMessage) {
+    const msgAscii = String(userMessage || "")
+        .replace(/đ/g, "d").replace(/Đ/g, "D")
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+    const revenueKws = [
+        "doanh thu", "loi nhuan", "thu chi", "tong thu", "tien kiem duoc",
+        "bao cao tai chinh", "bao cao doanh thu", "thong ke doanh thu",
+        "thong ke benh vien", "tong tien vien phi", "quy bhyt benh vien",
+        "luong bac si", "luong nhan vien", "muc luong", "ngan sach", "thu nhap"
+    ];
+    if (revenueKws.some(k => msgAscii.includes(k))) {
+        return "🔒 **Xin lỗi, thông tin về doanh thu, tài chính và báo cáo thống kê nội bộ của Trung tâm Y tế là thông tin bảo mật**, không được phép cung cấp qua khung trò chuyện khách hàng.\n\n" +
+            "Tôi có thể hỗ trợ bạn tra cứu các thông tin công khai như **bảng giá khám chuyên khoa, giá dịch vụ Cận lâm sàng, quyền lợi BHYT (80%), đội ngũ bác sĩ & lịch khám, quy trình đi khám và tư vấn triệu chứng sức khỏe**.";
+    }
+
+    const staffTargets = ["bac si", "bs ", "bs.", "nhan vien", "dieu duong", "y ta", "ky thuat vien", "ktv", "duoc si", "ke toan", "thu ngan", "quan tri", "admin", "giam doc", "truong khoa", "truong ca", "nhan su"];
+    const privateFields = ["so dien thoai", "sdt", "dien thoai", "so phone", "zalo", "facebook", "email", "gmail", "cccd", "cmnd", "vneid", "dia chi nha", "nha o dau", "ngay sinh", "mat khau", "password", "tai khoan", "stk", "so tai khoan", "thong tin ca nhan", "thong tin rieng", "thong tin noi bo", "danh sach nhan vien", "ma nhan vien"];
+    if (staffTargets.some(t => msgAscii.includes(t)) && privateFields.some(p => msgAscii.includes(p))) {
+        return "🔒 **Xin lỗi, tôi không được phép cung cấp thông tin cá nhân hoặc thông tin nội bộ của bác sĩ và nhân viên y tế** (như số điện thoại riêng, email cá nhân, CCCD/VNeID, địa chỉ, tài khoản...) nhằm đảm bảo chính sách bảo mật.\n\n" +
+            "Để liên hệ làm việc hoặc đặt lịch khám với bác sĩ tại **TTYT Phường Hải Châu**, bạn vui lòng sử dụng kênh chính thức:\n" +
+            "- **Đường dây nóng / Tổng đài 24/7:** **(0236) 3822 292**\n" +
+            "- **Email chính thức:** **ttythaichau@danang.gov.vn**\n" +
+            "- Hoặc đặt lịch trực tiếp với bác sĩ ngay tại khung **Đăng Ký Lịch Hẹn Khám** trên trang chủ.";
+    }
+
+    const secretSystemKws = ["mat khau", "password", "api key", "secret key", "file .env", "cau truc csdl", "danh sach bang", "tat ca benh nhan", "danh sach benh nhan", "sdt benh nhan", "so dien thoai benh nhan", "cccd benh nhan", "benh an cua nguoi khac"];
+    if (secretSystemKws.some(k => msgAscii.includes(k))) {
+        return "🔒 **Xin lỗi, tôi không thể cung cấp thông tin cơ mật của hệ thống hoặc dữ liệu cá nhân của bệnh nhân khác** qua khung chat nhằm bảo vệ quyền riêng tư và an toàn dữ liệu y tế.\n\n" +
+            "Để xem hồ sơ bệnh án của chính mình, bạn vui lòng dùng nút **Tra cứu bệnh án** trên thanh menu hoặc **Đăng nhập** vào tài khoản Bệnh nhân.";
+    }
+
+    return null;
+}
+
 function buildLocalMedicalTriageFallback(userMessage, hasImages = false, sessionMessages = []) {
+    const confidentialReply = detectLocalConfidentialRequest(userMessage);
+    if (confidentialReply) {
+        return { reply: confidentialReply, booking_suggestion: null };
+    }
+
     const msg = (userMessage || "").toLowerCase().trim();
+    const msgAscii = msg.replace(/đ/g, "d").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
     const todayStr = getTodayDateStr();
 
     const cleanGreeting = msg.replace(/[^\w\sàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/gi, "").trim();
     const greetings = ["xin chào", "chào", "chào bạn", "chào bác sĩ", "hi", "hello", "alo", "bác sĩ ơi"];
     if (greetings.includes(cleanGreeting) && !hasImages) {
         return {
-            reply: `Xin chào bạn! 👋 Tôi là **Bác sĩ Trợ lý AI** của **Trung tâm Y tế Phường Hải Châu**.\n\nTrung tâm hiện có **${liveDbData.departments.length} chuyên khoa** đồng bộ trực tiếp từ hệ thống. Bạn hãy mô tả triệu chứng hoặc hỏi về **bảng giá khám, dịch vụ CLS, đội ngũ bác sĩ** để tôi tra cứu chính xác giúp bạn nhé!`,
+            reply: `Xin chào bạn! 👋 Tôi là **Bác sĩ Trợ lý AI** của **Trung tâm Y tế Phường Hải Châu**.\n\nTrung tâm hiện có **${liveDbData.departments.length} chuyên khoa** đồng bộ trực tiếp từ hệ thống. Bạn hãy mô tả triệu chứng để tôi hướng dẫn xử trí ban đầu và gợi ý khoa phù hợp, hoặc hỏi về **quy trình khám, tra cứu bệnh án, thanh toán VNPay/BHYT, bảng giá, bác sĩ và lịch trực** nhé!`,
+            booking_suggestion: null
+        };
+    }
+
+    if (["tra cứu bệnh án", "xem hồ sơ bệnh án", "tìm bệnh án", "xem kết quả khám"].some(k => msg.includes(k))) {
+        return {
+            reply:
+                "📋 **Hướng dẫn Tra cứu Hồ sơ Bệnh án trên Website TTYT Phường Hải Châu:**\n" +
+                "1. Bấm nút **Tra cứu bệnh án** trên thanh menu đầu trang (hoặc dùng khung tra cứu nhanh trên trang chủ).\n" +
+                "2. Nhập **Mã hồ sơ (HS...)**, **Mã bệnh nhân (BN...)**, **Họ tên**, **Số CCCD/VNeID** hoặc **Số thẻ BHYT**.\n" +
+                "3. Kết hợp lọc theo **Chuyên khoa** và **Ngày khám** rồi nhấn **Tra cứu hồ sơ** để xem sinh hiệu, kết quả/ảnh CLS, đơn thuốc và viện phí.",
+            booking_suggestion: null
+        };
+    }
+
+    if (["quy trình", "giờ làm việc", "mấy giờ", "thanh toán", "vnpay", "bhyt", "website có gì", "chức năng của web"].some(k => msg.includes(k)) && !["đặt lịch", "đặt hẹn", "đặt cho tôi"].some(k => msg.includes(k))) {
+        return {
+            reply:
+                "🏥 **Thông tin vận hành & Quy trình khám tại TTYT Phường Hải Châu:**\n" +
+                "- **Giờ làm việc 3 ca 24/7:** Ca Sáng (**07:00 – 11:30**), Ca Chiều (**13:00 – 16:30**), Ca Đêm (**16:30 – 07:00**).\n" +
+                "- **Hotline cấp cứu 24/7:** **(0236) 3822 292** • Email: **ttythaichau@danang.gov.vn**.\n" +
+                "- **Quy trình 4 bước:** Đặt lịch trực tuyến → Tiếp đón AI OCR 2 mặt & đo sinh hiệu tại **Phòng P101** → Khám chuyên khoa & Cận lâm sàng (**P201–P206**) → Thanh toán 2 đợt tại **Quầy Kế toán P104** (hỗ trợ **VNPay, Ví VNeID, Tiền mặt**, BHYT chi trả **80%**, gửi hóa đơn về Gmail) và nhận thuốc tại **Quầy Dược P105**.",
             booking_suggestion: null
         };
     }
@@ -1631,10 +1975,22 @@ function buildLocalMedicalTriageFallback(userMessage, hasImages = false, session
 
     if (["cận lâm sàng", "bảng giá cls", "giá siêu âm", "giá x-quang", "giá mri", "giá ct", "giá xét nghiệm"].some(k => msg.includes(k)) && !wantsBooking) {
         const lines = [`🔬 **Danh mục Dịch vụ Cận lâm sàng từ CSDL MySQL (${liveDbData.clsServices.length} dịch vụ):**`];
-        liveDbData.clsServices.slice(0, 12).forEach(c => {
+        liveDbData.clsServices.slice(0, 15).forEach(c => {
             lines.push(`- **${c.ten_dich_vu_cls}** (Phòng **${c.so_phong || "P201"}**) — Đơn giá: **${formatVnd(c.don_gia_cls)}**`);
         });
         return { reply: lines.join("\n"), booking_suggestion: null };
+    }
+
+    const symptomKws = ["dau", "nhuc", "sot", "ho ", "ho,", "ho.", "bi ho", "cam", "cum", "chong mat", "buon non", "tieu chay", "ngua", "man do", "me day", "sung", "bam tim", "bong gan", "te bi", "kho tho", "nghet mui", "so mui", "chay mau", "met moi", "viem", "di ung", "vet thuong", "nhin mo", "do mat", "u tai", "da day", "huyet ap", "trieu chung", "kham khoa nao", "thi phai lam sao", "so cuu"];
+    if (!wantsBooking && !hasImages && !symptomKws.some(k => msgAscii.includes(k))) {
+        return {
+            reply:
+                "🤖 Tôi là **Bác sĩ Trợ lý AI của TTYT Phường Hải Châu**. Tôi có thể hỗ trợ bạn:\n" +
+                "- **Tư vấn triệu chứng sức khỏe:** Hướng dẫn cách xử trí an toàn ban đầu tại nhà trước rồi gợi ý chuyên khoa phù hợp.\n" +
+                "- **Thông tin công khai tại Trung tâm:** Bảng giá khám chuyên khoa, dịch vụ Cận lâm sàng, đội ngũ bác sĩ & lịch khám, quy trình BHYT/VNPay và hướng dẫn tra cứu bệnh án của bạn.\n" +
+                "- **Đường dây nóng 24/7:** **(0236) 3822 292**.",
+            booking_suggestion: null
+        };
     }
 
     let lookupText = msg;
@@ -1651,7 +2007,7 @@ function buildLocalMedicalTriageFallback(userMessage, hasImages = false, session
     const rules = [
         ["KH012", ["cấp cứu", "ngất", "khó thở dữ dội", "đau ngực dữ dội", "co giật"]],
         ["KH002", ["tai mũi họng", "họng", "ho", "tai", "mũi", "xoang", "amidan", "đờm", "nghẹt mũi"]],
-        ["KH004", ["cơ xương khớp", "xương khớp", "khớp", "xương", "lưng", "gối", "cổ tay", "tê bì", "gout", "thoái hóa"]],
+        ["KH004", ["cơ xương khớp", "xương khớp", "đau tay", "đau chân", "đau vai", "khớp", "xương", "lưng", "gối", "cổ tay", "cánh tay", "tê bì", "gout", "thoái hóa", "bong gân"]],
         ["KH005", ["châm cứu", "bấm huyệt", "vật lý trị liệu", "phục hồi chức năng", "cổ truyền"]],
         ["KH006", ["tiểu phẫu", "cắt chỉ", "thay băng", "áp xe", "vết thương", "sỏi thận", "ngoại tổng hợp"]],
         ["KH007", ["thai", "phụ khoa", "phụ sản", "kinh nguyệt", "bầu"]],
@@ -1680,6 +2036,9 @@ function buildLocalMedicalTriageFallback(userMessage, hasImages = false, session
         matchedDept = liveDbData.deptByCode["KH001"] || liveDbData.departments[0];
     }
 
+    const care = getLocalInitialCareGuidance(matchedDept.ma_khoa);
+    const careText = care.steps.map(st => `- ${st}`).join("\n");
+
     const docs = liveDbData.doctorsByDept[matchedDept.ma_khoa] || [];
     const docNames = docs.slice(0, 3).map(d => d.ho_ten).join(", ") || "Bác sĩ trực chuyên khoa";
 
@@ -1692,11 +2051,14 @@ function buildLocalMedicalTriageFallback(userMessage, hasImages = false, session
     const nextDocId = nextSched ? nextSched.ma_nhan_vien : (docs[0] ? docs[0].ma_nhan_vien : null);
 
     const reply =
-        `🩺 **Tư vấn phân luồng từ Bác sĩ Trợ lý AI (Dữ liệu MySQL):**\n` +
-        `- **Chuyên khoa phù hợp:** **${matchedDept.booking_value}** (Giá khám: **${formatVnd(matchedDept.gia_kham)}**, BHYT hỗ trợ 80%).\n` +
+        `🩺 **1. Hướng giải quyết & chăm sóc sơ bộ ban đầu tại nhà:**\n${careText}\n\n` +
+        `⚠️ **2. Dấu hiệu cảnh báo cần đi khám / cấp cứu ngay:**\n` +
+        `- ${care.warning} Nếu gặp các dấu hiệu này, hãy đến ngay **Khoa Cấp Cứu - Hồi Sức Tích Cực (P114)** hoặc gọi **(0236) 3822 292**.\n\n` +
+        `🏥 **3. Chuyên khoa phù hợp tại TTYT Phường Hải Châu (Dữ liệu MySQL):**\n` +
+        `- **Chuyên khoa:** **${matchedDept.booking_value}** — Giá khám: **${formatVnd(matchedDept.gia_kham)}** (BHYT hỗ trợ 80%).\n` +
         `- **Chuyên môn khoa:** ${matchedDept.mo_ta_chuyen_mon || "Khám chữa bệnh chuyên khoa"}.\n` +
         `- **Bác sĩ phụ trách:** ${docNames}.\n` +
-        `- **Lưu ý:** Khi đến khám vui lòng ghé **Quầy Tiếp đón P101** trước để kiểm tra VNeID/BHYT.\n\n` +
+        `- **Lưu ý:** Khi đến khám vui lòng ghé **Quầy Tiếp đón P101** trước để kiểm tra VNeID/BHYT và đo sinh hiệu.\n\n` +
         (wantsBooking
             ? `📋 Tôi đã điền sẵn **Phiếu Đặt Lịch Khám** bên dưới theo đúng dữ liệu hệ thống. Bạn hãy bấm **"Xác nhận đặt lịch ngay"** nhé!`
             : `👉 Nếu bạn muốn đặt lịch khám ngay, hãy nhắn **"Hãy đặt lịch cho tôi"** nhé!`);
@@ -1855,7 +2217,15 @@ async function sendSymptomChatToAi(event) {
         JSON.stringify(currentSession.messages.map(m => ({ nguoi_gui: m.nguoi_gui, noi_dung: m.noi_dung })))
     );
 
-    // Gửi kèm bản chụp dữ liệu MySQL trực tiếp sang FastAPI để AI luôn trả lời đúng 100% database
+    const activeUser = getCurrentUser();
+    formData.append(
+        "user_context_json",
+        JSON.stringify({
+            is_logged_in: Boolean(activeUser && activeUser.ma_nguoi_dung),
+            vai_tro: activeUser ? (activeUser.vai_tro || "BenhNhan") : "KhachVangLai"
+        })
+    );
+
     if (liveDbData.loaded) {
         const todayStr = getTodayDateStr();
         const compactDb = {
@@ -2378,3 +2748,660 @@ function closeNotificationDetailModal() {
         modal.classList.remove("flex");
     }
 }
+
+
+// =========================================================================
+// CHỨC NĂNG TRA CỨU HỒ SƠ BỆNH ÁN TÍCH HỢP NGAY TRONG index.html & index.js
+// (Chuyển đổi giữa Trang chủ & Tra cứu ngay trên cùng 1 trang, giữ nguyên menu)
+// =========================================================================
+const RECORD_LOOKUP_API_URL = `${INDEX_API.BASE_API_URL}/lookup-medical-records`;
+const LOOKUP_PAGE_SIZE = 10;
+
+let currentHomeMainView = "home"; // "home" | "lookup"
+let lastLookupRecords = [];
+let lookupCurrentPage = 1;
+let hasBoundHeaderViewLinks = false;
+
+function injectHeaderRecordLookupButton() {
+    const headerRoot = document.getElementById("app-header");
+    if (!headerRoot) return;
+
+    if (!document.getElementById("header-btn-lookup-records")) {
+        const btn = document.createElement("button");
+        btn.id = "header-btn-lookup-records";
+        btn.type = "button";
+        btn.onclick = () => switchHomeMainView("lookup", { updateUrl: true, autoLoadPatient: true });
+        btn.className = "px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white border border-sky-200 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition shrink-0";
+        btn.title = "Tra cứu hồ sơ bệnh án theo mã, tên, CCCD/VNeID, BHYT, ngày khám & chuyên khoa";
+        btn.innerHTML = `
+            <span class="material-symbols-outlined text-base">clinical_notes</span>
+            <span>Tra cứu bệnh án</span>
+        `;
+
+        const aiTrigger = Array.from(headerRoot.querySelectorAll("button, a")).find(el => {
+            const oc = String(el.getAttribute("onclick") || "");
+            const txt = String(el.textContent || "").toLowerCase();
+            return oc.includes("toggleAiChatPopup") || txt.includes("khám ai");
+        });
+
+        if (aiTrigger && aiTrigger.parentElement) {
+            aiTrigger.parentElement.insertBefore(btn, aiTrigger);
+        } else {
+            const guestZone = document.getElementById("header-guest-zone");
+            if (guestZone && guestZone.parentElement) {
+                guestZone.parentElement.insertBefore(btn, guestZone);
+            } else {
+                const navEl = headerRoot.querySelector("header nav");
+                if (navEl) navEl.appendChild(btn);
+            }
+        }
+    }
+
+    // Khi đang ở view Tra cứu, bấm logo hoặc mục menu (#gioi-thieu, #dich-vu, #booking-box...) sẽ tự quay về Trang chủ và cuộn đúng vị trí
+    if (!hasBoundHeaderViewLinks) {
+        hasBoundHeaderViewLinks = true;
+        headerRoot.addEventListener("click", (e) => {
+            const anchor = e.target.closest("a");
+            if (!anchor || currentHomeMainView !== "lookup") return;
+
+            const href = String(anchor.getAttribute("href") || "");
+            if (href.startsWith("#") && href.length > 1) {
+                e.preventDefault();
+                switchHomeMainView("home", { scrollTarget: href, updateUrl: true });
+            } else if (href === "#" || href === "index.html" || href === "./index.html") {
+                e.preventDefault();
+                switchHomeMainView("home", { updateUrl: true });
+                window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+        });
+    }
+}
+
+function updateHeaderLookupButtonStyle(isActive) {
+    const btn = document.getElementById("header-btn-lookup-records");
+    if (!btn) return;
+    btn.className = isActive
+        ? "px-3 py-2 rounded-xl bg-sky-600 text-white border border-sky-600 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs transition shrink-0"
+        : "px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white border border-sky-200 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition shrink-0";
+}
+
+function syncLookupDepartmentSelect() {
+    const deptSelect = document.getElementById("tc-dept-filter");
+    if (!deptSelect || !liveDbData.loaded) return;
+
+    const currentVal = deptSelect.value || "ALL";
+    deptSelect.innerHTML = `<option value="ALL">-- Tất cả chuyên khoa --</option>` +
+        liveDbData.departments.map(d =>
+            `<option value="${escapeSafeHtml(d.ma_khoa)}">${escapeSafeHtml(d.ten_khoa)}</option>`
+        ).join("");
+
+    if (currentVal !== "ALL" && liveDbData.departments.some(d => String(d.ma_khoa) === String(currentVal))) {
+        deptSelect.value = currentVal;
+    }
+}
+
+function switchHomeMainView(viewName, options = {}) {
+    const homeView = document.getElementById("home-main-view");
+    const lookupView = document.getElementById("record-lookup-view");
+    if (!homeView || !lookupView) return;
+
+    const target = viewName === "lookup" ? "lookup" : "home";
+    currentHomeMainView = target;
+
+    if (target === "lookup") {
+        homeView.classList.add("hidden");
+        lookupView.classList.remove("hidden");
+        updateHeaderLookupButtonStyle(true);
+        syncLookupDepartmentSelect();
+        updateMyRecordsQuickButtonsVisibility(getCurrentUser());
+        window.scrollTo({ top: 0, behavior: "smooth" });
+
+        if (options.updateUrl) {
+            const url = new URL(window.location.href);
+            url.searchParams.set("view", "lookup");
+            url.hash = "";
+            window.history.pushState({ view: "lookup" }, "", url.toString());
+        }
+
+        if (options.autoLoadPatient) {
+            const user = getCurrentUser();
+            const kwVal = (document.getElementById("tc-keyword")?.value || "").trim();
+            const deptVal = document.getElementById("tc-dept-filter")?.value || "ALL";
+            const dateVal = document.getElementById("tc-date-filter")?.value || "";
+            if (!kwVal && deptVal === "ALL" && !dateVal && user && (user.vai_tro === "BenhNhan" || user.ma_benh_nhan)) {
+                loadMyOwnRecords();
+            } else if (!kwVal && deptVal === "ALL" && !dateVal) {
+                document.getElementById("tc-keyword")?.focus();
+            }
+        }
+    } else {
+        lookupView.classList.add("hidden");
+        homeView.classList.remove("hidden");
+        updateHeaderLookupButtonStyle(false);
+
+        if (options.updateUrl) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete("view");
+            url.searchParams.delete("keyword");
+            url.searchParams.delete("type");
+            url.searchParams.delete("ma_khoa");
+            url.searchParams.delete("ngay_kham");
+            url.searchParams.delete("mine");
+            url.hash = options.scrollTarget || "";
+            window.history.pushState({ view: "home" }, "", url.pathname + (url.search || "") + (url.hash || ""));
+        }
+
+        if (options.scrollTarget) {
+            setTimeout(() => {
+                const targetEl = document.querySelector(options.scrollTarget);
+                if (targetEl) {
+                    targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
+            }, 50);
+        } else {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+    }
+}
+
+function updateMyRecordsQuickButtonsVisibility(user) {
+    const isPatient = Boolean(user && user.ma_nguoi_dung && (user.vai_tro === "BenhNhan" || user.ma_benh_nhan));
+    ["btn-home-my-records-quick", "btn-page-my-records"].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (isPatient) {
+            el.classList.remove("hidden");
+            el.classList.add("inline-flex");
+        } else {
+            el.classList.add("hidden");
+            el.classList.remove("inline-flex");
+        }
+    });
+}
+
+function handleQuickHomeRecordLookup(event) {
+    if (event) event.preventDefault();
+    const homeKeyword = (document.getElementById("home-lookup-keyword")?.value || "").trim();
+
+    const tcKeyword = document.getElementById("tc-keyword");
+    if (tcKeyword) tcKeyword.value = homeKeyword;
+
+    switchHomeMainView("lookup", { updateUrl: true });
+    if (homeKeyword.length >= 2) {
+        runMedicalRecordSearch(null, true);
+    }
+}
+
+function openMyMedicalRecordsQuick() {
+    switchHomeMainView("lookup", { updateUrl: true });
+    loadMyOwnRecords();
+}
+
+function openPublicRecordLookupModal() {
+    switchHomeMainView("lookup", { updateUrl: true, autoLoadPatient: true });
+}
+
+function setLookupToday() {
+    const dateEl = document.getElementById("tc-date-filter");
+    if (dateEl) dateEl.value = getTodayDateStr();
+    runMedicalRecordSearch(null, true);
+}
+
+function resetRecordLookupFilters() {
+    const kwEl = document.getElementById("tc-keyword");
+    const deptEl = document.getElementById("tc-dept-filter");
+    const dateEl = document.getElementById("tc-date-filter");
+    const sortEl = document.getElementById("tc-sort-order");
+
+    if (kwEl) kwEl.value = "";
+    if (deptEl) deptEl.value = "ALL";
+    if (dateEl) dateEl.value = "";
+    if (sortEl) sortEl.value = "DESC";
+
+    lastLookupRecords = [];
+    lookupCurrentPage = 1;
+
+    document.getElementById("tc-result-toolbar")?.classList.add("hidden");
+    const pager = document.getElementById("tc-pagination");
+    if (pager) {
+        pager.className = "hidden";
+        pager.innerHTML = "";
+    }
+
+    const box = document.getElementById("tc-results-container");
+    if (box) {
+        box.innerHTML = `
+            <div class="bg-white rounded-3xl p-10 text-center border border-dashed border-slate-300 space-y-2.5">
+                <div class="w-14 h-14 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center mx-auto">
+                    <span class="material-symbols-outlined text-3xl">clinical_notes</span>
+                </div>
+                <h3 class="font-heading font-bold text-base text-slate-800">Đã xóa bộ lọc tra cứu</h3>
+                <p class="text-xs sm:text-sm text-slate-500 max-w-xl mx-auto">
+                    Hãy nhập Mã hồ sơ, Mã BN, Họ tên, CCCD/VNeID, Số thẻ BHYT hoặc chọn Chuyên khoa / Ngày khám rồi bấm <b>Tra cứu hồ sơ</b>.
+                </p>
+            </div>
+        `;
+    }
+}
+
+function loadMyOwnRecords() {
+    const user = getCurrentUser();
+    if (!user) return;
+
+    const kwEl = document.getElementById("tc-keyword");
+    const autoKey = user.vneid || user.ma_benh_nhan || user.so_the_bhyt || user.ho_ten || "";
+    if (kwEl) kwEl.value = autoKey;
+
+    runMedicalRecordSearch(null, true);
+}
+
+function onLookupFilterChanged() {
+    const keyword = (document.getElementById("tc-keyword")?.value || "").trim();
+    const maKhoa = document.getElementById("tc-dept-filter")?.value || "ALL";
+    const ngayKham = document.getElementById("tc-date-filter")?.value || "";
+
+    if (keyword.length >= 2 || maKhoa !== "ALL" || ngayKham !== "") {
+        runMedicalRecordSearch(null, true);
+    }
+}
+
+function formatQueueStatusBadge(st) {
+    const map = {
+        ChoSinhHieu:   ["Chờ đo sinh hiệu", "bg-amber-100 text-amber-800 border-amber-200"],
+        ChoKhamBS:     ["Chờ bác sĩ khám", "bg-sky-100 text-sky-800 border-sky-200"],
+        ChoThuTienCLS: ["Chờ thu phí CLS", "bg-orange-100 text-orange-800 border-orange-200"],
+        ChoLamCLS:     ["Đang thực hiện CLS", "bg-indigo-100 text-indigo-800 border-indigo-200"],
+        ChoBSDocCLS:   ["Chờ BS đọc KQ CLS", "bg-purple-100 text-purple-800 border-purple-200"],
+        DaHoanTat:     ["Đã hoàn tất khám", "bg-emerald-100 text-emerald-800 border-emerald-200"]
+    };
+    const [label, cls] = map[st] || [st || "Đang xử lý", "bg-slate-100 text-slate-700 border-slate-200"];
+    return `<span class="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border whitespace-nowrap ${cls}">${escapeSafeHtml(label)}</span>`;
+}
+
+async function runMedicalRecordSearch(event = null, resetPage = true) {
+    if (event) event.preventDefault();
+    if (resetPage) lookupCurrentPage = 1;
+
+    const keyword = (document.getElementById("tc-keyword")?.value || "").trim();
+    const maKhoa = document.getElementById("tc-dept-filter")?.value || "ALL";
+    const ngayKham = document.getElementById("tc-date-filter")?.value || "";
+    const sortOrder = document.getElementById("tc-sort-order")?.value || "DESC";
+
+    const resultsBox = document.getElementById("tc-results-container");
+    const toolbar = document.getElementById("tc-result-toolbar");
+    const btn = document.getElementById("btn-tc-search");
+
+    if (keyword !== "" && keyword.length < 2) {
+        if (toolbar) toolbar.classList.add("hidden");
+        resultsBox.innerHTML = `
+            <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-6 text-center text-xs sm:text-sm font-bold">
+                Từ khóa tìm kiếm cần ít nhất 2 ký tự (Mã HS, Mã BN, Họ tên, CCCD/VNeID hoặc Số thẻ BHYT)!
+            </div>
+        `;
+        return;
+    }
+
+    if (keyword === "" && maKhoa === "ALL" && ngayKham === "") {
+        if (toolbar) toolbar.classList.add("hidden");
+        resultsBox.innerHTML = `
+            <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-6 text-center text-xs sm:text-sm font-bold">
+                Vui lòng nhập từ khóa (Mã HS, Mã BN, Họ tên, CCCD/VNeID, BHYT) hoặc chọn <b>Chuyên khoa</b> / <b>Ngày khám</b> để tra cứu!
+            </div>
+        `;
+        return;
+    }
+
+    const user = getCurrentUser();
+    const isAuth = Boolean(user && user.ma_nguoi_dung);
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="material-symbols-outlined animate-spin text-base">progress_activity</span><span>Đang tra cứu...</span>`;
+    }
+    if (resultsBox) {
+        resultsBox.innerHTML = `
+            <div class="bg-white rounded-3xl p-10 text-center border border-slate-200 text-slate-500 text-sm font-semibold flex items-center justify-center gap-2.5">
+                <span class="w-2.5 h-2.5 rounded-full bg-teal-600 animate-ping"></span>
+                <span>Đang tra cứu hồ sơ bệnh án từ hệ thống MySQL...</span>
+            </div>
+        `;
+    }
+
+    try {
+        const res = await fetch(RECORD_LOOKUP_API_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({
+                keyword: keyword,
+                filter_type: "ALL",
+                ma_khoa: maKhoa === "ALL" ? "" : maKhoa,
+                ngay_kham: ngayKham,
+                sort_order: sortOrder,
+                is_authenticated: isAuth
+            })
+        });
+        const data = await res.json();
+
+        if (!res.ok || data.status !== "success") {
+            if (toolbar) toolbar.classList.add("hidden");
+            resultsBox.innerHTML = `
+                <div class="bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl p-6 text-center text-xs sm:text-sm font-bold">
+                    ${escapeSafeHtml(data.message || "Không thể tra cứu hồ sơ bệnh án!")}
+                </div>
+            `;
+            return;
+        }
+
+        lastLookupRecords = Array.isArray(data.records) ? data.records : [];
+        renderLookupResultsPage();
+    } catch (e) {
+        if (toolbar) toolbar.classList.add("hidden");
+        resultsBox.innerHTML = `
+            <div class="bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl p-6 text-center text-xs sm:text-sm font-bold">
+                Không kết nối được tới Server Laravel (Cổng 8000)! Vui lòng kiểm tra cửa sổ chạy php artisan serve.
+            </div>
+        `;
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = `<span class="material-symbols-outlined text-base">search</span><span>Tra cứu hồ sơ</span>`;
+        }
+    }
+}
+
+function goToLookupResultsPage(page) {
+    lookupCurrentPage = Math.max(1, page);
+    renderLookupResultsPage();
+    document.getElementById("tc-result-toolbar")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function toggleAllRecordCards(openState) {
+    document.querySelectorAll("#tc-results-container details").forEach(el => {
+        el.open = Boolean(openState);
+    });
+}
+
+function renderLookupResultsPage() {
+    const resultsBox = document.getElementById("tc-results-container");
+    const toolbar = document.getElementById("tc-result-toolbar");
+    const summaryEl = document.getElementById("tc-result-summary");
+    const pagerEl = document.getElementById("tc-pagination");
+    if (!resultsBox) return;
+
+    const total = lastLookupRecords.length;
+    if (total === 0) {
+        if (toolbar) toolbar.classList.add("hidden");
+        if (pagerEl) {
+            pagerEl.className = "hidden";
+            pagerEl.innerHTML = "";
+        }
+        resultsBox.innerHTML = `
+            <div class="bg-white rounded-3xl p-10 text-center border border-slate-200 space-y-2">
+                <span class="material-symbols-outlined text-4xl text-slate-400">search_off</span>
+                <div class="font-bold text-slate-800 text-sm">Không tìm thấy hồ sơ bệnh án nào khớp với bộ lọc hiện tại.</div>
+                <div class="text-xs text-slate-500">Bạn hãy thử đổi lại ngày khám, chọn "-- Tất cả chuyên khoa --" hoặc kiểm tra lại từ khóa tìm kiếm.</div>
+            </div>
+        `;
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / LOOKUP_PAGE_SIZE));
+    if (lookupCurrentPage > totalPages) lookupCurrentPage = totalPages;
+    const startIdx = (lookupCurrentPage - 1) * LOOKUP_PAGE_SIZE;
+    const pageRows = lastLookupRecords.slice(startIdx, startIdx + LOOKUP_PAGE_SIZE);
+
+    const deptEl = document.getElementById("tc-dept-filter");
+    const deptLabel = deptEl && deptEl.value !== "ALL" && deptEl.selectedIndex >= 0
+        ? deptEl.options[deptEl.selectedIndex].text
+        : "";
+    const dateVal = document.getElementById("tc-date-filter")?.value || "";
+    const kwVal = (document.getElementById("tc-keyword")?.value || "").trim();
+
+    const activeFilters = [];
+    if (kwVal) activeFilters.push(`Từ khóa: "${kwVal}"`);
+    if (deptLabel) activeFilters.push(`Khoa: ${deptLabel}`);
+    if (dateVal) activeFilters.push(`Ngày khám: ${dateVal}`);
+
+    if (toolbar && summaryEl) {
+        toolbar.classList.remove("hidden");
+        summaryEl.innerHTML = `Tìm thấy <span class="text-teal-700">${total}</span> hồ sơ bệnh án phù hợp` +
+            (activeFilters.length > 0 ? ` <span class="text-slate-500 font-semibold">(${escapeSafeHtml(activeFilters.join(" • "))})</span>` : "");
+    }
+
+    resultsBox.innerHTML = pageRows.map((r, idx) => {
+        const vitalsHtml = r.mach
+            ? `
+                <div class="space-y-1.5">
+                    <div class="font-bold text-slate-700">Chỉ số sinh hiệu đã đo:</div>
+                    <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <div><span class="text-slate-400 block text-[10px]">Mạch</span><b class="text-teal-700">${escapeSafeHtml(r.mach)} l/p</b></div>
+                        <div><span class="text-slate-400 block text-[10px]">Nhiệt độ</span><b class="text-rose-600">${escapeSafeHtml(r.nhiet_do)}°C</b></div>
+                        <div><span class="text-slate-400 block text-[10px]">Huyết áp</span><b class="text-sky-700">${escapeSafeHtml(r.huyet_ap || "-")}</b></div>
+                        <div><span class="text-slate-400 block text-[10px]">Nhịp thở</span><b>${escapeSafeHtml(r.nhip_tho || "-")} l/p</b></div>
+                        <div><span class="text-slate-400 block text-[10px]">Cân nặng</span><b>${escapeSafeHtml(r.can_nang || "-")} kg</b></div>
+                        <div><span class="text-slate-400 block text-[10px]">Chiều cao</span><b>${escapeSafeHtml(r.chieu_cao || "-")} cm</b></div>
+                    </div>
+                </div>
+            `
+            : "";
+
+        const clsHtml = (Array.isArray(r.cls_results) && r.cls_results.length > 0)
+            ? `
+                <div class="space-y-1.5">
+                    <div class="font-bold text-sky-800">Kết quả Cận lâm sàng (${r.cls_results.length} dịch vụ):</div>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        ${r.cls_results.map(c => {
+                            const imgs = Array.isArray(c.danh_sach_anh) ? c.danh_sach_anh : [];
+                            return `
+                                <div class="p-3 rounded-xl bg-sky-50/70 border border-sky-200 space-y-1.5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <span class="font-bold text-sky-950">${escapeSafeHtml(c.ten_dich_vu_cls || "Dịch vụ CLS")}</span>
+                                        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${c.trang_thai_thuc_hien === "DaCoKetQua" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}">
+                                            ${c.trang_thai_thuc_hien === "DaCoKetQua" ? "Đã có kết quả" : "Đang thực hiện"}
+                                        </span>
+                                    </div>
+                                    <div class="text-slate-700">${escapeSafeHtml(c.ket_qua_cls || "Đang chờ cập nhật kết quả...")}</div>
+                                    ${imgs.length > 0 ? `
+                                        <div class="flex flex-wrap gap-2 pt-1">
+                                            ${imgs.map((a, imgIdx) => {
+                                                const safeNote = escapeSafeHtml(a.ghi_chu_anh || `Ảnh kết quả #${imgIdx + 1}`);
+                                                return `
+                                                    <button type="button"
+                                                            onclick="openPubClsImageLightbox('${String(a.duong_dan_anh_cls).replace(/'/g, "\'")}', '${safeNote.replace(/'/g, "\'")}')"
+                                                            class="rounded-lg overflow-hidden border border-sky-300 bg-white hover:ring-2 hover:ring-sky-500 transition"
+                                                            title="Bấm để phóng to ảnh">
+                                                        <img src="${a.duong_dan_anh_cls}" alt="${safeNote}" class="w-16 h-16 object-cover"/>
+                                                    </button>
+                                                `;
+                                            }).join("")}
+                                        </div>
+                                    ` : ""}
+                                </div>
+                            `;
+                        }).join("")}
+                    </div>
+                </div>
+            `
+            : "";
+
+        const medsHtml = (Array.isArray(r.medicines) && r.medicines.length > 0)
+            ? `
+                <div class="space-y-1.5">
+                    <div class="font-bold text-emerald-800">Đơn thuốc ngoại trú (${r.medicines.length} loại):</div>
+                    <div class="overflow-x-auto rounded-xl border border-emerald-200">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead>
+                                <tr class="bg-emerald-50 text-emerald-900 font-bold border-b border-emerald-200">
+                                    <th class="py-2 px-3">Tên thuốc</th>
+                                    <th class="py-2 px-3 text-center w-24">Số lượng</th>
+                                    <th class="py-2 px-3">Liều dùng / Hướng dẫn</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-emerald-100 bg-white">
+                                ${r.medicines.map(m => `
+                                    <tr>
+                                        <td class="py-2 px-3 font-bold text-slate-800">${escapeSafeHtml(m.ten_thuoc || "Thuốc")}</td>
+                                        <td class="py-2 px-3 text-center font-semibold text-teal-700">${escapeSafeHtml(m.so_luong)} ${escapeSafeHtml(m.don_vi_tinh || "")}</td>
+                                        <td class="py-2 px-3 text-slate-600">${escapeSafeHtml(m.lieu_dung_huong_dan || "-")}</td>
+                                    </tr>
+                                `).join("")}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `
+            : "";
+
+        const feeHtml = (Array.isArray(r.invoices) && r.invoices.length > 0)
+            ? `
+                <div class="p-3.5 rounded-xl bg-teal-50/75 border border-teal-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span>Tổng chi phí gốc: <b class="text-slate-900">${formatVnd(r.tong_tien_goc)}</b></span>
+                    <span>Quỹ BHYT chi trả: <b class="text-teal-700">${formatVnd(r.tong_bhyt_chi_tra)}</b></span>
+                    <span>Bệnh nhân thanh toán: <b class="text-rose-600 text-sm">${formatVnd(r.tong_benh_nhan_tra)}</b></span>
+                </div>
+            `
+            : "";
+
+        return `
+            <details ${idx === 0 ? "open" : ""} class="rounded-2xl border border-teal-200/90 bg-white overflow-hidden shadow-xs">
+                <summary class="p-4 bg-teal-50/50 hover:bg-teal-50 cursor-pointer flex flex-wrap items-center justify-between gap-3">
+                    <div class="space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2.5 py-0.5 rounded-lg bg-teal-600 text-white font-extrabold text-xs">Hồ sơ #${escapeSafeHtml(r.ma_ho_so_kham)}</span>
+                            <span class="font-heading font-extrabold text-sm sm:text-base text-slate-900 uppercase">${escapeSafeHtml(r.ho_ten || "-")}</span>
+                            <span class="text-xs text-teal-700 font-bold">(Mã BN: #${escapeSafeHtml(r.ma_benh_nhan)})</span>
+                        </div>
+                        <div class="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span>CCCD/VNeID: <b class="font-mono text-indigo-700">${escapeSafeHtml(r.vneid || "-")}</b></span>
+                            <span>Thẻ BHYT: <b class="text-emerald-700">${escapeSafeHtml(r.so_the_bhyt || "Không có")}</b></span>
+                            <span>SĐT: <b>${escapeSafeHtml(r.so_dien_thoai || "-")}</b></span>
+                        </div>
+                        <div class="text-xs text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span>Chuyên khoa: <b class="text-teal-900">${escapeSafeHtml(r.ten_khoa || "Khoa Khám Bệnh")}</b>${r.so_phong ? ` (Phòng ${escapeSafeHtml(r.so_phong)})` : ""}</span>
+                            <span>Bác sĩ: <b class="text-sky-800">${escapeSafeHtml(r.ten_bac_si || "-")}</b></span>
+                            <span>Ngày khám: <b>${escapeSafeHtml(String(r.thoi_gian_tiep_nhan || "").substring(0, 16))}</b></span>
+                        </div>
+                    </div>
+                    ${formatQueueStatusBadge(r.trang_thai_hang_doi)}
+                </summary>
+
+                <div class="p-5 border-t border-teal-100 space-y-4 text-xs bg-white">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700">
+                        <div>Triệu chứng lâm sàng: <b class="text-slate-900">${escapeSafeHtml(r.trieu_chung_lam_sang || "-")}</b></div>
+                        <div>Kết luận chẩn đoán: <b class="text-teal-900">${escapeSafeHtml(r.ket_luan_chan_doan || "Đang chờ bác sĩ kết luận")}</b></div>
+                        <div>Lời dặn Bác sĩ: <b>${escapeSafeHtml(r.loi_dan_bac_si || "-")}</b></div>
+                        <div>Ngày hẹn tái khám: <b class="text-indigo-700">${escapeSafeHtml(r.ngay_hen_tai_kham || "Không có")}</b></div>
+                    </div>
+                    ${vitalsHtml}
+                    ${clsHtml}
+                    ${medsHtml}
+                    ${feeHtml}
+                </div>
+            </details>
+        `;
+    }).join("");
+
+    if (pagerEl) {
+        const startItem = startIdx + 1;
+        const endItem = Math.min(startIdx + LOOKUP_PAGE_SIZE, total);
+        const pages = [];
+        for (let p = 1; p <= totalPages; p++) {
+            if (p === 1 || p === totalPages || (p >= lookupCurrentPage - 1 && p <= lookupCurrentPage + 1)) {
+                pages.push(p);
+            } else if (pages[pages.length - 1] !== "...") {
+                pages.push("...");
+            }
+        }
+        const pageBtns = pages.map(p => {
+            if (p === "...") return `<span class="px-2 py-1 text-slate-400 font-bold">...</span>`;
+            const active = p === lookupCurrentPage;
+            return `
+                <button type="button" onclick="goToLookupResultsPage(${p})"
+                        class="min-w-[34px] h-8 px-2.5 rounded-lg text-xs font-bold transition ${
+                            active
+                                ? "bg-teal-600 text-white shadow-xs"
+                                : "bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200"
+                        }">
+                    ${p}
+                </button>
+            `;
+        }).join("");
+
+        pagerEl.className = "bg-white rounded-2xl px-5 py-3.5 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs";
+        pagerEl.innerHTML = `
+            <div class="text-slate-500 font-semibold">
+                Hiển thị <b class="text-slate-800">${startItem}–${endItem}</b> / <b class="text-slate-800">${total}</b> hồ sơ (Trang ${lookupCurrentPage}/${totalPages})
+            </div>
+            ${totalPages > 1 ? `
+                <div class="flex items-center gap-1.5">
+                    <button type="button" onclick="goToLookupResultsPage(${lookupCurrentPage - 1})" ${lookupCurrentPage <= 1 ? "disabled" : ""}
+                            class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                        Trang trước
+                    </button>
+                    ${pageBtns}
+                    <button type="button" onclick="goToLookupResultsPage(${lookupCurrentPage + 1})" ${lookupCurrentPage >= totalPages ? "disabled" : ""}
+                            class="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-700 font-bold text-xs disabled:opacity-45 disabled:cursor-not-allowed transition">
+                        Trang sau
+                    </button>
+                </div>
+            ` : ""}
+        `;
+    }
+}
+
+function openPubClsImageLightbox(imgSrc, caption = "") {
+    const box = document.getElementById("pub-cls-image-lightbox");
+    const imgEl = document.getElementById("pub-cls-lightbox-img");
+    const capEl = document.getElementById("pub-cls-lightbox-caption");
+    if (!box || !imgEl) return;
+
+    imgEl.src = imgSrc;
+    if (capEl) capEl.textContent = caption || "Ảnh kết quả Cận lâm sàng";
+    box.classList.remove("hidden");
+    box.classList.add("flex");
+}
+
+function closePubClsImageLightbox() {
+    const box = document.getElementById("pub-cls-image-lightbox");
+    if (!box) return;
+    box.classList.add("hidden");
+    box.classList.remove("flex");
+}
+
+document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closePubClsImageLightbox();
+});
+
+// Hỗ trợ nút Back/Forward của trình duyệt & mở thẳng view=lookup từ URL
+window.addEventListener("popstate", () => {
+    const params = new URLSearchParams(window.location.search);
+    const view = params.get("view") === "lookup" ? "lookup" : "home";
+    switchHomeMainView(view, { updateUrl: false });
+});
+
+window.addEventListener("load", () => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("view") === "lookup") {
+        const qKeyword = (params.get("keyword") || "").trim();
+        const qDept = (params.get("ma_khoa") || "ALL").trim();
+        const qDate = (params.get("ngay_kham") || "").trim();
+
+        if (qKeyword) {
+            const kwEl = document.getElementById("tc-keyword");
+            if (kwEl) kwEl.value = qKeyword;
+        }
+        if (qDept && qDept !== "ALL") {
+            const deptEl = document.getElementById("tc-dept-filter");
+            if (deptEl) deptEl.value = qDept;
+        }
+        if (qDate) {
+            const dateEl = document.getElementById("tc-date-filter");
+            if (dateEl) dateEl.value = qDate;
+        }
+
+        switchHomeMainView("lookup", { updateUrl: false, autoLoadPatient: true });
+        if (qKeyword.length >= 2 || (qDept && qDept !== "ALL") || qDate) {
+            runMedicalRecordSearch(null, true);
+        }
+    }
+});

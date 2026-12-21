@@ -30,17 +30,86 @@ function getInitials(name) {
     return clean.substring(0, 2).toUpperCase();
 }
 
-function formatPaymentMethodLabel(methodCode) {
+function escapeAccHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = String(str ?? "");
+    return div.innerHTML;
+}
+
+function resolveInvoiceMethodCode(inv) {
+    if (!inv) return "VNPay";
+    const tx = String(inv.ma_giao_dich_ngan_hang || "").toUpperCase();
+    const raw = String(inv.phuong_thuc_thanh_toan || "").trim();
+    if (raw === "VNPay" || tx.startsWith("VNP-")) return "VNPay";
+    return raw || "ChuyenKhoan_VietQR";
+}
+
+function formatPaymentMethodLabel(methodCode, txCode = "") {
+    const tx = String(txCode || "").toUpperCase();
+    if (methodCode === "VNPay" || tx.startsWith("VNP-")) {
+        return "Thanh toán VNPay";
+    }
     const map = {
+        VNPay: "Thanh toán VNPay",
         ChuyenKhoan_VietQR: "Chuyển khoản VietQR",
         ViDienTu_VNeID: "Ví điện tử VNeID",
         TienMat: "Tiền mặt tại Quầy P104"
     };
-    return map[methodCode] || methodCode || "Chuyển khoản VietQR";
+    return map[methodCode] || methodCode || "Thanh toán VNPay";
+}
+
+function getVnpayResponseMessage(code) {
+    const map = {
+        "00": "Giao dịch VNPay thành công",
+        "07": "Trừ tiền thành công nhưng giao dịch bị nghi ngờ (liên quan tới lừa đảo hoặc giao dịch bất thường).",
+        "09": "Thẻ/Tài khoản của khách hàng chưa đăng ký dịch vụ InternetBanking tại ngân hàng.",
+        "10": "Khách hàng xác thực thông tin thẻ/tài khoản không đúng quá 3 lần.",
+        "11": "Đã hết hạn chờ thanh toán trên cổng VNPay. Vui lòng thực hiện lại giao dịch.",
+        "12": "Thẻ/Tài khoản của khách hàng đang bị khóa.",
+        "13": "Nhập sai mật khẩu xác thực giao dịch (OTP). Vui lòng thử lại.",
+        "24": "Khách hàng đã hủy giao dịch thanh toán trên cổng VNPay.",
+        "51": "Tài khoản không đủ số dư để thực hiện giao dịch.",
+        "65": "Tài khoản đã vượt quá hạn mức giao dịch trong ngày.",
+        "75": "Ngân hàng thanh toán đang bảo trì.",
+        "79": "Nhập sai mật khẩu thanh toán quá số lần quy định.",
+        "97": "Chữ ký xác thực VNPay không hợp lệ (kiểm tra lại VNP_HASH_SECRET trong file .env)."
+    };
+    return map[String(code || "")] || `Giao dịch VNPay không thành công (Mã lỗi: ${code || "99"}).`;
 }
 
 function formatVnd(amount) {
     return Number(amount || 0).toLocaleString("vi-VN") + "đ";
+}
+
+function formatOutsideMedicinesListText(outsideMeds) {
+    if (!Array.isArray(outsideMeds) || outsideMeds.length === 0) return "";
+    return outsideMeds.map(m => {
+        const name = m.ten_thuoc || m.ma_thuoc || "Thuốc";
+        const qty = m.so_luong ? ` (${m.so_luong} ${m.don_vi_tinh || "Viên"})` : "";
+        return `${name}${qty}`;
+    }).join(", ");
+}
+
+function buildOutsideMedicinesNoticeHtml(outsideMeds, compact = false) {
+    if (!Array.isArray(outsideMeds) || outsideMeds.length === 0) return "";
+    const listText = escapeAccHtml(formatOutsideMedicinesListText(outsideMeds));
+    if (compact) {
+        return `
+            <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-semibold leading-relaxed">
+                <b class="text-amber-950">Lưu ý thuốc hết kho (0đ — không tính vào hóa đơn):</b>
+                Nhắc bệnh nhân tự mua ngoài: <b>${listText}</b>.
+            </div>
+        `;
+    }
+    return `
+        <div class="p-3 rounded-xl bg-amber-50/90 border border-amber-300 text-amber-950 text-xs space-y-1">
+            <div class="font-extrabold text-amber-900 flex items-center gap-1.5">
+                <span class="material-symbols-outlined text-base text-amber-700">shopping_bag</span>
+                <span>Thuốc hết trong kho — Không tính vào hóa đơn viện phí (0đ), nhắc bệnh nhân tự mua ngoài:</span>
+            </div>
+            <div class="font-semibold text-amber-900 pl-6">${listText}</div>
+        </div>
+    `;
 }
 
 function formatYmdLocal(dateObj) {
@@ -166,6 +235,15 @@ function getActiveLedgerPeriodFilter() {
     const today = new Date();
     const todayYmd = formatYmdLocal(today);
 
+    if (type === "DAY") {
+        const dayVal = document.getElementById("acc-ledger-day-val")?.value || todayYmd;
+        return {
+            type: "DAY",
+            day: dayVal,
+            label: `Theo ngày (${formatDmyFromYmd(dayVal)})`
+        };
+    }
+
     if (type === "WEEK") {
         const weekDate = document.getElementById("acc-ledger-week-date")?.value || todayYmd;
         const range = getWeekRangeFromYmd(weekDate);
@@ -206,6 +284,9 @@ function getActiveLedgerPeriodFilter() {
 function isYmdInPeriod(ymd, period) {
     if (!period || period.type === "ALL") return true;
     if (!ymd || ymd.length < 10) return false;
+    if (period.type === "DAY") {
+        return ymd === period.day;
+    }
     if (period.type === "WEEK") {
         return ymd >= period.start && ymd <= period.end;
     }
@@ -218,8 +299,18 @@ function isYmdInPeriod(ymd, period) {
     return true;
 }
 
+function updateRevenueExportButtonLabel() {
+    document.querySelectorAll('button[onclick*="exportInvoicesCsv"]').forEach(btn => {
+        btn.innerHTML = `
+            <span class="material-symbols-outlined text-base">download</span>
+            <span>Xuất Báo Cáo Doanh Thu (Excel / PDF)</span>
+        `;
+    });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("acc-calling-banner")?.remove();
+    updateRevenueExportButtonLabel();
 
     const user = getCurrentUser();
     if (user) {
@@ -241,12 +332,84 @@ document.addEventListener("DOMContentLoaded", () => {
         if (deptEl) deptEl.textContent = `Mã NV: #${maNv} • ${tenKhoa}`;
     }
 
+    // Mặc định lọc theo ngày hiện tại cho Thu phí CLS (Đợt 1) và Thu tiền Khám & Thuốc (Đợt 2)
+    const todayYmd = formatYmdLocal(new Date());
+    ["acc-cls-date-filter", "acc-inv-date-filter"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && !el.value) el.value = todayYmd;
+    });
+
     ensureAccountantConfirmModalDOM();
     ensureInvoiceExportModalDOM();
     ensureRevenueReportModalDOM();
     ensureLedgerSummaryAndFilterDOM();
-    loadAccountantDashboard();
+    loadAccountantDashboard().then(() => {
+        handleVnpayReturnFromUrl();
+    });
 });
+
+function handleVnpayReturnFromUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get("vnpay_status");
+    if (!status) return;
+
+    window.history.replaceState({}, document.title, window.location.pathname);
+
+    if (status === "success") {
+        const type = params.get("type") || "CLS";
+        const maHoaDon = params.get("ma_hoa_don") || "";
+        const maChiDinhCls = params.get("ma_chi_dinh_cls") || "";
+        const maHoSoKham = params.get("ma_ho_so_kham") || "";
+        const txnNo = params.get("txn_no") || "";
+        const amount = Number(params.get("amount") || 0);
+        const emailSent = params.get("email_sent") === "1";
+        const emailNote = params.get("email_note") || `Đã thanh toán VNPay thành công (Mã GD: ${txnNo} • Số tiền: ${amount.toLocaleString("vi-VN")}đ).`;
+
+        switchAccountantView(type === "HD" ? "exam" : "cls");
+
+        const allInvoices = cachedAccountantData?.invoices || [];
+        let exportedInv = null;
+        if (maHoaDon) {
+            exportedInv = allInvoices.find(i => String(i.ma_hoa_don) === String(maHoaDon));
+        }
+        if (!exportedInv && maHoSoKham) {
+            exportedInv = allInvoices.find(i => String(i.ma_ho_so_kham) === String(maHoSoKham));
+        }
+
+        const emailStatus = {
+            sent: emailSent,
+            email: null,
+            note: `Thanh toán VNPay thành công (Mã GD: ${txnNo}). ${emailNote}`
+        };
+
+        if (exportedInv) {
+            showAndExportHospitalInvoiceModal(exportedInv, emailStatus);
+        } else if (type === "CLS" && maChiDinhCls) {
+            openInvoiceExportByClsOrder(maChiDinhCls, maHoSoKham);
+        } else {
+            showAccountantNoticeModal(
+                "Thanh Toán VNPay Thành Công",
+                `Đã ghi nhận thanh toán VNPay thành công!<br/>Mã giao dịch: <b>${escapeAccHtml(txnNo)}</b> • Số tiền: <b>${amount.toLocaleString("vi-VN")}đ</b>.`,
+                false
+            );
+        }
+        return;
+    }
+
+    if (status === "invalid_signature") {
+        showAccountantNoticeModal("Lỗi Xác Thực Chữ Ký VNPay", getVnpayResponseMessage("97"), true);
+        return;
+    }
+
+    if (status === "error") {
+        const msg = params.get("msg") || "Có lỗi khi cập nhật dữ liệu sau khi thanh toán VNPay!";
+        showAccountantNoticeModal("Lỗi Xử Lý Thanh Toán VNPay", escapeAccHtml(msg), true);
+        return;
+    }
+
+    const code = params.get("code") || "99";
+    showAccountantNoticeModal("Giao Dịch VNPay Chưa Hoàn Tất", escapeAccHtml(getVnpayResponseMessage(code)), true);
+}
 
 function logoutAccountant() {
     localStorage.removeItem("current_user");
@@ -291,6 +454,7 @@ function switchAccountantView(viewName) {
     });
 
     if (viewName === "ledger" && cachedAccountantData) {
+        updateRevenueExportButtonLabel();
         renderAccountantLedgerTable(false);
     }
 }
@@ -302,7 +466,7 @@ function ensureAccountantConfirmModalDOM() {
     if (document.getElementById("accountant-confirm-modal")) return;
     const modal = document.createElement("div");
     modal.id = "accountant-confirm-modal";
-    modal.className = "fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center p-4";
+    modal.className = "fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center p-4";
     modal.innerHTML = `
         <div class="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl border border-teal-200 animate-[fadeIn_0.18s_ease-out]">
             <div id="acm-header" class="bg-gradient-to-r from-teal-600 to-emerald-600 text-white px-6 py-5 text-center relative">
@@ -367,7 +531,7 @@ function closeAccountantConfirmModal() {
 }
 
 // =========================================================================
-// HỆ THỐNG XUẤT & IN HÓA ĐƠN VIỆN PHÍ CÁ NHÂN KHI XÁC NHẬN THU TIỀN
+// HỆ THỐNG XUẤT HÓA ĐƠN VIỆN PHÍ CÁ NHÂN RA EXCEL (.XLS) & PDF
 // =========================================================================
 function ensureInvoiceExportModalDOM() {
     if (document.getElementById("hospital-invoice-export-modal")) return;
@@ -384,7 +548,7 @@ function ensureInvoiceExportModalDOM() {
                         <h3 class="font-heading font-extrabold text-sm sm:text-base uppercase tracking-wide">
                             Đã Thu Tiền & Xuất Hóa Đơn Viện Phí Điện Tử
                         </h3>
-                        <p class="text-[11px] text-teal-100">Chứng từ thu ngân Quầy P104</p>
+                        <p class="text-[11px] text-teal-100">Chứng từ thu ngân Quầy P104 • Xuất Excel & PDF</p>
                     </div>
                 </div>
                 <button type="button" onclick="closeInvoiceExportModal()"
@@ -404,15 +568,15 @@ function ensureInvoiceExportModalDOM() {
                 </button>
 
                 <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" onclick="downloadCurrentInvoiceHtml()"
-                            class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition">
-                        <span class="material-symbols-outlined text-base">download</span>
-                        <span>Tải File Hóa Đơn</span>
+                    <button type="button" onclick="downloadCurrentInvoiceExcel()"
+                            class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-sm transition">
+                        <span class="material-symbols-outlined text-base">table_view</span>
+                        <span>Xuất Excel (.xls)</span>
                     </button>
                     <button type="button" onclick="printCurrentHospitalInvoice()"
-                            class="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md transition">
-                        <span class="material-symbols-outlined text-base">print</span>
-                        <span>In Hóa Đơn / Xuất PDF Ngay</span>
+                            class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md transition">
+                        <span class="material-symbols-outlined text-base">picture_as_pdf</span>
+                        <span>Xuất PDF / In Hóa Đơn</span>
                     </button>
                 </div>
             </div>
@@ -472,12 +636,13 @@ function normalizeInvoiceForExport(inv) {
         tong_tien_goc: Number(inv.tong_tien_goc || 0),
         tien_bhyt_chi_tra: Number(inv.tien_bhyt_chi_tra || 0),
         tien_benh_nhan_tra: Number(inv.tien_benh_nhan_tra || 0),
-        phuong_thuc_thanh_toan: formatPaymentMethodLabel(inv.phuong_thuc_thanh_toan),
+        phuong_thuc_thanh_toan: formatPaymentMethodLabel(inv.phuong_thuc_thanh_toan, inv.ma_giao_dich_ngan_hang),
         stk_benh_vien: inv.stk_benh_vien || "0041000888999 - Vietcombank (TTYT Phường Hải Châu)",
         ma_giao_dich_ngan_hang: inv.ma_giao_dich_ngan_hang || ("VCB-FT" + new Date().getTime().toString().slice(-8)),
         thoi_gian_thu: inv.thoi_gian_thu || new Date().toLocaleString("vi-VN"),
         nguoi_thu_tien: cashierName,
-        items: items
+        items: items,
+        outside_medicines: Array.isArray(inv.outside_medicines) ? inv.outside_medicines : []
     };
 }
 
@@ -509,14 +674,16 @@ function showAndExportHospitalInvoiceModal(rawInvoice, emailStatus = null) {
         <tr class="border-b border-slate-200">
             <td class="py-2 px-2.5 text-center font-semibold text-slate-600">${idx + 1}</td>
             <td class="py-2 px-2.5 font-bold text-slate-800">
-                ${it.ten_hang_muc}
-                <span class="block text-[10px] font-normal text-slate-500">Phân loại: ${it.loai_hang_muc || "Viện phí"}</span>
+                ${escapeAccHtml(it.ten_hang_muc)}
+                <span class="block text-[10px] font-normal text-slate-500">Phân loại: ${escapeAccHtml(it.loai_hang_muc || "Viện phí")}</span>
             </td>
             <td class="py-2 px-2.5 text-center font-semibold">${it.so_luong || 1}</td>
             <td class="py-2 px-2.5 text-right font-medium">${Number(it.don_gia || 0).toLocaleString("vi-VN")}đ</td>
             <td class="py-2 px-2.5 text-right font-bold text-teal-800">${Number(it.thanh_tien || 0).toLocaleString("vi-VN")}đ</td>
         </tr>
     `).join("");
+
+    const outsideNoteHtml = buildOutsideMedicinesNoticeHtml(inv.outside_medicines, false);
 
     const invoiceBox = document.getElementById("printable-invoice-area");
     invoiceBox.innerHTML = `
@@ -535,7 +702,7 @@ function showAndExportHospitalInvoiceModal(rawInvoice, emailStatus = null) {
                     ĐÃ THU TIỀN VIỆN PHÍ
                 </span>
                 <div class="font-mono font-bold text-teal-800 text-xs mt-1">
-                    Số HĐ: #${inv.ma_hoa_don} • Hồ sơ: #${inv.ma_ho_so_kham}
+                    Số HĐ: #${escapeAccHtml(inv.ma_hoa_don)} • Hồ sơ: #${escapeAccHtml(inv.ma_ho_so_kham)}
                 </div>
             </div>
         </div>
@@ -544,32 +711,32 @@ function showAndExportHospitalInvoiceModal(rawInvoice, emailStatus = null) {
             <h2 class="font-heading font-extrabold text-lg sm:text-xl text-slate-900 uppercase tracking-tight">
                 HÓA ĐƠN THU TIỀN VIỆN PHÍ & BẢO HIỂM Y TẾ
             </h2>
-            <p class="text-[11px] font-bold text-teal-700 mt-0.5">${inv.loai_hoa_don_label}</p>
+            <p class="text-[11px] font-bold text-teal-700 mt-0.5">${escapeAccHtml(inv.loai_hoa_don_label)}</p>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
             <div>
                 <span class="text-slate-500">Họ và tên người bệnh:</span>
-                <b class="text-slate-900 uppercase ml-1">${inv.ten_benh_nhan}</b>
-                <span class="text-teal-700 font-bold">(#${inv.ma_benh_nhan})</span>
+                <b class="text-slate-900 uppercase ml-1">${escapeAccHtml(inv.ten_benh_nhan)}</b>
+                <span class="text-teal-700 font-bold">(#${escapeAccHtml(inv.ma_benh_nhan)})</span>
             </div>
             <div>
                 <span class="text-slate-500">Số định danh VNeID:</span>
-                <b class="font-mono text-indigo-700 ml-1">${inv.vneid}</b>
+                <b class="font-mono text-indigo-700 ml-1">${escapeAccHtml(inv.vneid)}</b>
             </div>
             <div>
                 <span class="text-slate-500">Mã thẻ BHYT:</span>
                 <b class="${hasBhyt ? 'text-emerald-700' : 'text-slate-500'} ml-1">
-                    ${hasBhyt ? `${inv.so_the_bhyt} (Quỹ BHYT hưởng 80%)` : "Không có BHYT (Viện phí 100%)"}
+                    ${hasBhyt ? `${escapeAccHtml(inv.so_the_bhyt)} (Quỹ BHYT hưởng 80%)` : "Không có BHYT (Viện phí 100%)"}
                 </b>
             </div>
             <div>
                 <span class="text-slate-500">Khoa / Phòng chỉ định:</span>
-                <b class="text-slate-800 ml-1">${inv.ten_khoa} (Phòng ${inv.so_phong})</b>
+                <b class="text-slate-800 ml-1">${escapeAccHtml(inv.ten_khoa)} (Phòng ${escapeAccHtml(inv.so_phong)})</b>
             </div>
             <div class="sm:col-span-2">
                 <span class="text-slate-500">Chẩn đoán / Nội dung:</span>
-                <b class="text-slate-800 ml-1">${inv.ket_luan_chan_doan}</b>
+                <b class="text-slate-800 ml-1">${escapeAccHtml(inv.ket_luan_chan_doan)}</b>
             </div>
         </div>
 
@@ -595,6 +762,8 @@ function showAndExportHospitalInvoiceModal(rawInvoice, emailStatus = null) {
             </div>
         </div>
 
+        ${outsideNoteHtml}
+
         <div class="p-4 rounded-2xl bg-teal-50/80 border border-teal-200 space-y-2">
             <div class="flex items-center justify-between text-xs">
                 <span class="font-semibold text-slate-600">1. Tổng chi phí gốc:</span>
@@ -610,24 +779,37 @@ function showAndExportHospitalInvoiceModal(rawInvoice, emailStatus = null) {
             </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-[11px] text-slate-600">
-            <div class="space-y-1 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div>Phương thức thu: <b class="text-slate-900">${inv.phuong_thuc_thanh_toan}</b></div>
-                <div>Mã giao dịch: <b class="font-mono text-emerald-700">${inv.ma_giao_dich_ngan_hang}</b></div>
-                <div>STK Bệnh nhân: <b class="text-slate-800">${inv.stk_ngan_hang}</b></div>
-                <div>STK Bệnh viện: <b class="text-teal-800">${inv.stk_benh_vien}</b></div>
-                <div>Thời gian thu: <b>${inv.thoi_gian_thu}</b></div>
+        <!-- Thông tin giao dịch thanh toán -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+            <div>Phương thức thu: <b class="text-slate-900">${escapeAccHtml(inv.phuong_thuc_thanh_toan)}</b></div>
+            <div>Mã giao dịch: <b class="font-mono text-emerald-700">${escapeAccHtml(inv.ma_giao_dich_ngan_hang)}</b></div>
+            <div>STK Bệnh nhân: <b class="text-slate-800">${escapeAccHtml(inv.stk_ngan_hang)}</b></div>
+            <div>Thời gian thu: <b>${escapeAccHtml(inv.thoi_gian_thu)}</b></div>
+            <div class="sm:col-span-2">STK Bệnh viện nhận: <b class="text-teal-800">${escapeAccHtml(inv.stk_benh_vien)}</b></div>
+        </div>
+
+        <!-- Khu vực chữ ký xác nhận 2 bên: Bệnh nhân / Người nhà & Kế toán thu ngân -->
+        <div class="grid grid-cols-2 gap-4 pt-1 text-[11px] text-slate-700">
+            <div class="flex flex-col justify-between text-center p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 min-h-[145px]">
+                <div>
+                    <div class="font-bold text-slate-900 uppercase">Bệnh Nhân / Người Nhà Bệnh Nhân</div>
+                    <div class="text-[10px] text-slate-400 italic">(Ký và ghi rõ họ tên)</div>
+                </div>
+                <div class="h-14"></div>
+                <div class="border-t border-dashed border-slate-300 pt-1 text-[10px] text-slate-400">
+                    Họ tên người ký
+                </div>
             </div>
 
-            <div class="flex flex-col justify-between text-center p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="flex flex-col justify-between text-center p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 min-h-[145px]">
                 <div>
-                    <div class="font-bold text-slate-800 uppercase">Kế Toán Thu Ngân (Quầy P104)</div>
+                    <div class="font-bold text-slate-900 uppercase">Kế Toán Thu Ngân (Quầy P104)</div>
                     <div class="text-[10px] text-slate-400 italic">(Ký, ghi rõ họ tên & đóng dấu xác nhận)</div>
                 </div>
-                <div class="py-2 text-emerald-600 font-extrabold text-xs">
+                <div class="py-3 text-emerald-600 font-extrabold text-xs">
                     ✓ Đã xác thực giao dịch điện tử
                 </div>
-                <div class="font-bold text-teal-900 text-xs">${inv.nguoi_thu_tien}</div>
+                <div class="font-bold text-teal-900 text-xs">${escapeAccHtml(inv.nguoi_thu_tien)}</div>
             </div>
         </div>
     `;
@@ -635,6 +817,214 @@ function showAndExportHospitalInvoiceModal(rawInvoice, emailStatus = null) {
     const modal = document.getElementById("hospital-invoice-export-modal");
     modal.classList.remove("hidden");
     modal.classList.add("flex");
+}
+
+function buildSingleInvoiceExcelHtml(inv) {
+    const hasBhyt = Boolean(inv.so_the_bhyt);
+    const itemsRowsHtml = inv.items.map((it, idx) => `
+        <tr style="background:${idx % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+            <td style="padding:7px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
+            <td style="padding:7px; border:1px solid #cbd5e1;">
+                <b>${escapeAccHtml(it.ten_hang_muc)}</b><br style="mso-data-placement:same-cell;"/>
+                <span style="font-size:10.5px; color:#64748b;">Phân loại: ${escapeAccHtml(it.loai_hang_muc || "Viện phí")}</span>
+            </td>
+            <td style="padding:7px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${it.so_luong || 1}</td>
+            <td style="padding:7px; border:1px solid #cbd5e1; text-align:right;">${Number(it.don_gia || 0).toLocaleString("vi-VN")}</td>
+            <td style="padding:7px; border:1px solid #cbd5e1; text-align:right; font-weight:bold; color:#0f766e;">${Number(it.thanh_tien || 0).toLocaleString("vi-VN")}</td>
+        </tr>
+    `).join("");
+
+    const outsideText = formatOutsideMedicinesListText(inv.outside_medicines);
+    const outsideRowHtml = outsideText
+        ? `
+            <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top:10px; margin-bottom:10px;">
+                <tr>
+                    <td colspan="5" style="padding:8px 10px; background:#fffbeb; border:1px solid #f59e0b; color:#92400e; font-size:11.5px;">
+                        <b>Lưu ý thuốc hết kho (0đ — không tính vào hóa đơn):</b> Nhắc bệnh nhân tự mua ngoài: <b>${escapeAccHtml(outsideText)}</b>.
+                    </td>
+                </tr>
+            </table>
+        `
+        : "";
+
+    return `
+        <div style="font-family: Arial, sans-serif; color: #0f172a; font-size: 12px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:10px;">
+                <tr>
+                    <td colspan="3" style="vertical-align:top; padding:4px 0;">
+                        <div style="font-size:11px; font-weight:bold; color:#334155;">SỞ Y TẾ THÀNH PHỐ ĐÀ NẴNG</div>
+                        <div style="font-size:13.5px; font-weight:800; color:#0f766e;">TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU</div>
+                        <div style="font-size:10.5px; color:#64748b;">Địa chỉ: Phường Hải Châu, TP. Đà Nẵng • ĐT: (0236) 3822 292</div>
+                    </td>
+                    <td colspan="2" style="vertical-align:top; text-align:right; padding:4px 0; font-size:11px;">
+                        <div style="font-weight:bold; color:#047857;">ĐÃ THU TIỀN VIỆN PHÍ</div>
+                        <div>Số HĐ: <b>#${escapeAccHtml(inv.ma_hoa_don)}</b></div>
+                        <div>Hồ sơ khám: <b>#${escapeAccHtml(inv.ma_ho_so_kham)}</b></div>
+                    </td>
+                </tr>
+            </table>
+
+            <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:12px;">
+                <tr>
+                    <td colspan="5" style="text-align:center; padding:10px 6px; background:#f0fdfa; border:1px solid #99f6e4;">
+                        <div style="font-size:16px; font-weight:800; text-transform:uppercase; color:#0f172a;">
+                            HÓA ĐƠN THU TIỀN VIỆN PHÍ & BẢO HIỂM Y TẾ
+                        </div>
+                        <div style="font-size:11.5px; font-weight:bold; color:#0f766e; margin-top:3px;">
+                            ${escapeAccHtml(inv.loai_hoa_don_label)}
+                        </div>
+                    </td>
+                </tr>
+            </table>
+
+            <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:12px; font-size:12px;">
+                <tr>
+                    <td colspan="3" style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc;">
+                        <b>Họ và tên người bệnh:</b> <span style="text-transform:uppercase; font-weight:bold;">${escapeAccHtml(inv.ten_benh_nhan)}</span> (#${escapeAccHtml(inv.ma_benh_nhan)})
+                    </td>
+                    <td colspan="2" style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc; mso-number-format:'\\@';">
+                        <b>Số VNeID:</b> ${escapeAccHtml(inv.vneid)}
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="3" style="padding:6px 8px; border:1px solid #cbd5e1;">
+                        <b>Mã thẻ BHYT:</b> ${hasBhyt ? `${escapeAccHtml(inv.so_the_bhyt)} (Quỹ BHYT hưởng 80%)` : "Không có BHYT (Viện phí 100%)"}
+                    </td>
+                    <td colspan="2" style="padding:6px 8px; border:1px solid #cbd5e1;">
+                        <b>Khoa / Phòng:</b> ${escapeAccHtml(inv.ten_khoa)} (Phòng ${escapeAccHtml(inv.so_phong)})
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="5" style="padding:6px 8px; border:1px solid #cbd5e1;">
+                        <b>Chẩn đoán / Nội dung:</b> ${escapeAccHtml(inv.ket_luan_chan_doan)}
+                    </td>
+                </tr>
+            </table>
+
+            <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:10px;">
+                <thead>
+                    <tr style="background:#0d9488; color:#ffffff; font-weight:bold;">
+                        <th style="padding:7px; border:1px solid #0f766e; width:45px; text-align:center;">STT</th>
+                        <th style="padding:7px; border:1px solid #0f766e; text-align:left; width:340px;">Tên Dịch Vụ Khám / Cận Lâm Sàng / Thuốc</th>
+                        <th style="padding:7px; border:1px solid #0f766e; width:60px; text-align:center;">SL</th>
+                        <th style="padding:7px; border:1px solid #0f766e; width:125px; text-align:right;">Đơn Giá (VNĐ)</th>
+                        <th style="padding:7px; border:1px solid #0f766e; width:135px; text-align:right;">Thành Tiền (VNĐ)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${itemsRowsHtml}
+                    <tr style="background:#f8fafc; font-weight:bold;">
+                        <td colspan="4" style="padding:7px 8px; border:1px solid #cbd5e1; text-align:right;">1. Tổng chi phí gốc:</td>
+                        <td style="padding:7px 8px; border:1px solid #cbd5e1; text-align:right;">${inv.tong_tien_goc.toLocaleString("vi-VN")} đ</td>
+                    </tr>
+                    <tr style="background:#f0fdfa; font-weight:bold; color:#0f766e;">
+                        <td colspan="4" style="padding:7px 8px; border:1px solid #cbd5e1; text-align:right;">2. Quỹ Bảo hiểm Y tế chi trả (${hasBhyt ? '80%' : '0%'}):</td>
+                        <td style="padding:7px 8px; border:1px solid #cbd5e1; text-align:right;">- ${inv.tien_bhyt_chi_tra.toLocaleString("vi-VN")} đ</td>
+                    </tr>
+                    <tr style="background:#fff1f2; font-weight:800; color:#e11d48; font-size:13px;">
+                        <td colspan="4" style="padding:8px; border:1px solid #fda4af; text-align:right; text-transform:uppercase;">3. Thực thu bệnh nhân đồng chi trả:</td>
+                        <td style="padding:8px; border:1px solid #fda4af; text-align:right;">${inv.tien_benh_nhan_tra.toLocaleString("vi-VN")} đ</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            ${outsideRowHtml}
+
+            <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:14px; font-size:11.5px;">
+                <tr>
+                    <td colspan="3" style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc;">
+                        <b>Phương thức thu:</b> ${escapeAccHtml(inv.phuong_thuc_thanh_toan)}
+                    </td>
+                    <td colspan="2" style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc; mso-number-format:'\\@';">
+                        <b>Mã giao dịch:</b> ${escapeAccHtml(inv.ma_giao_dich_ngan_hang)}
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="3" style="padding:6px 8px; border:1px solid #cbd5e1; mso-number-format:'\\@';">
+                        <b>STK Bệnh nhân:</b> ${escapeAccHtml(inv.stk_ngan_hang)}
+                    </td>
+                    <td colspan="2" style="padding:6px 8px; border:1px solid #cbd5e1;">
+                        <b>Thời gian thu:</b> ${escapeAccHtml(inv.thoi_gian_thu)}
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="5" style="padding:6px 8px; border:1px solid #cbd5e1;">
+                        <b>STK Bệnh viện nhận:</b> ${escapeAccHtml(inv.stk_benh_vien)}
+                    </td>
+                </tr>
+            </table>
+
+            <table width="100%" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top:14px; font-size:12px;">
+                <tr>
+                    <td colspan="3" style="text-align:center; padding:10px; vertical-align:top;">
+                        <b>BỆNH NHÂN / NGƯỜI NHÀ BỆNH NHÂN</b><br/>
+                        <span style="font-size:10.5px; color:#64748b; font-style:italic;">(Ký và ghi rõ họ tên)</span><br/><br/><br/><br/>
+                        <span style="color:#94a3b8;">..................................................</span>
+                    </td>
+                    <td colspan="2" style="text-align:center; padding:10px; vertical-align:top;">
+                        <b>KẾ TOÁN THU NGÂN (QUẦY P104)</b><br/>
+                        <span style="font-size:10.5px; color:#64748b; font-style:italic;">(Ký, ghi rõ họ tên & đóng dấu xác nhận)</span><br/><br/>
+                        <b style="color:#059669; font-size:11px;">✓ Đã xác thực giao dịch điện tử</b><br/><br/>
+                        <b style="color:#0f766e;">${escapeAccHtml(inv.nguoi_thu_tien)}</b>
+                    </td>
+                </tr>
+            </table>
+        </div>
+    `;
+}
+
+function downloadCurrentInvoiceExcel() {
+    if (!currentExportedInvoice) return;
+
+    const inv = currentExportedInvoice;
+    const bodyHtml = buildSingleInvoiceExcelHtml(inv);
+    const excelDoc = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:x="urn:schemas-microsoft-com:office:excel"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+            <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+            <style>
+                body { font-family: Arial, sans-serif; color: #0f172a; }
+                table { border-collapse: collapse; }
+                br { mso-data-placement: same-cell; }
+            </style>
+            <!--[if gte mso 9]>
+            <xml>
+                <x:ExcelWorkbook>
+                    <x:ExcelWorksheets>
+                        <x:ExcelWorksheet>
+                            <x:Name>Hoa_Don_${inv.ma_hoa_don}</x:Name>
+                            <x:WorksheetOptions>
+                                <x:DisplayGridlines/>
+                                <x:Print>
+                                    <x:ValidPrinterInfo/>
+                                    <x:HorizontalResolution>600</x:HorizontalResolution>
+                                    <x:VerticalResolution>600</x:VerticalResolution>
+                                </x:Print>
+                            </x:WorksheetOptions>
+                        </x:ExcelWorksheet>
+                    </x:ExcelWorksheets>
+                </x:ExcelWorkbook>
+            </xml>
+            <![endif]-->
+        </head>
+        <body>${bodyHtml}</body>
+        </html>
+    `;
+
+    const blob = new Blob(["\uFEFF" + excelDoc], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Hoa_Don_Vien_Phi_${inv.ma_hoa_don}_${inv.ma_ho_so_kham}.xls`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Giữ alias để tránh lỗi nếu có nơi gọi tên cũ
+function downloadCurrentInvoiceHtml() {
+    downloadCurrentInvoiceExcel();
 }
 
 function openInvoiceExportById(maHoaDon) {
@@ -701,7 +1091,8 @@ function openInvoiceExportByClsOrder(maChiDinhCls, maHoSoKham) {
                 don_gia: donGia,
                 thanh_tien: donGia
             }
-        ]
+        ],
+        outside_medicines: []
     });
 }
 
@@ -709,7 +1100,7 @@ function printCurrentHospitalInvoice() {
     const area = document.getElementById("printable-invoice-area");
     if (!area || !currentExportedInvoice) return;
 
-    const printWin = window.open("", "_blank", "width=850,height=720");
+    const printWin = window.open("", "_blank", "width=880,height=760");
     if (!printWin) {
         window.print();
         return;
@@ -720,14 +1111,19 @@ function printCurrentHospitalInvoice() {
         <html lang="vi">
         <head>
             <meta charset="utf-8"/>
-            <title>Hóa Đơn Viện Phí #${currentExportedInvoice.ma_hoa_don} - ${currentExportedInvoice.ten_benh_nhan}</title>
+            <title>Hoa_Don_Vien_Phi_${currentExportedInvoice.ma_hoa_don} - ${escapeAccHtml(currentExportedInvoice.ten_benh_nhan)}</title>
             <script src="https://cdn.tailwindcss.com"></script>
             <style>
-                @page { size: A4 portrait; margin: 14mm; }
+                @page { size: A4 portrait; margin: 12mm; }
                 body { font-family: Arial, sans-serif; background: #fff; color: #0f172a; }
+                @media print { .no-print { display: none !important; } }
             </style>
         </head>
         <body class="p-4">
+            <div class="no-print max-w-2xl mx-auto mb-3 p-3 rounded-xl bg-teal-50 border border-teal-200 text-xs flex items-center justify-between gap-2">
+                <span>Trong hộp thoại in, chọn máy in đích <b>"Lưu dưới dạng PDF / Save as PDF"</b> để xuất file PDF.</span>
+                <button type="button" onclick="window.print()" class="px-3.5 py-1.5 rounded-lg bg-teal-600 text-white font-bold">Lưu PDF / In ngay</button>
+            </div>
             <div class="max-w-2xl mx-auto border border-slate-300 rounded-2xl p-6 space-y-4">
                 ${area.innerHTML}
             </div>
@@ -742,31 +1138,6 @@ function printCurrentHospitalInvoice() {
         </html>
     `);
     printWin.document.close();
-}
-
-function downloadCurrentInvoiceHtml() {
-    const area = document.getElementById("printable-invoice-area");
-    if (!area || !currentExportedInvoice) return;
-
-    const htmlContent = `<!DOCTYPE html>
-<html lang="vi">
-<head>
-    <meta charset="utf-8"/>
-    <title>Hoa_Don_${currentExportedInvoice.ma_hoa_don}</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="p-8 bg-slate-100">
-    <div class="max-w-2xl mx-auto bg-white border border-teal-500 rounded-2xl p-6 space-y-4 shadow">
-        ${area.innerHTML}
-    </div>
-</body>
-</html>`;
-
-    const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8;" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `Hoa_Don_Vien_Phi_${currentExportedInvoice.ma_hoa_don}_${currentExportedInvoice.ma_ho_so_kham}.html`;
-    link.click();
 }
 
 // =========================================================================
@@ -785,7 +1156,6 @@ async function loadAccountantDashboard() {
 
         const overallStats = calculateHospitalRevenueSummary(false);
 
-        // 3 badge trên thanh menu luôn hiển thị tổng số thực tế cần xử lý
         document.getElementById("badge-acc-cls").textContent = overallStats.unpaidCls.length;
         document.getElementById("badge-acc-exam").textContent = overallStats.unpaidInv.length;
         document.getElementById("badge-acc-ledger").textContent = overallStats.allInvoices.length;
@@ -799,7 +1169,7 @@ async function loadAccountantDashboard() {
 }
 
 /**
- * Tính toán toàn bộ số liệu Báo cáo Doanh thu Viện phí (có hỗ trợ lọc theo Tuần / Tháng / Năm)
+ * Tính toán toàn bộ số liệu Báo cáo Doanh thu Viện phí (có hỗ trợ lọc theo Ngày / Tuần / Tháng / Năm)
  */
 function calculateHospitalRevenueSummary(usePeriodFilter = true) {
     const period = usePeriodFilter ? getActiveLedgerPeriodFilter() : { type: "ALL", label: "Tất cả thời gian" };
@@ -819,14 +1189,12 @@ function calculateHospitalRevenueSummary(usePeriodFilter = true) {
     const unpaidInv = allInvoices.filter(i => i.trang_thai_thu !== "DaThu");
     const unpaidCls = allCls.filter(c => c.trang_thai_nop_tien === "ChuaNop");
 
-    // 1. Nhóm ĐÃ THU (DaThu)
     const paidGoc = paidInv.reduce((s, i) => s + Number(i.tong_tien_goc || 0), 0);
     const paidBhyt = paidInv.reduce((s, i) => s + Number(i.tien_bhyt_chi_tra || 0), 0);
     const paidPatient = paidInv.reduce((s, i) => s + Number(i.tien_benh_nhan_tra || 0), 0);
 
-    // Phân loại Đã thu theo Phương thức thanh toán
     const sumByMethod = (methodCode) => {
-        const list = paidInv.filter(i => (i.phuong_thuc_thanh_toan || "ChuyenKhoan_VietQR") === methodCode);
+        const list = paidInv.filter(i => resolveInvoiceMethodCode(i) === methodCode);
         return {
             count: list.length,
             goc: list.reduce((s, i) => s + Number(i.tong_tien_goc || 0), 0),
@@ -835,11 +1203,11 @@ function calculateHospitalRevenueSummary(usePeriodFilter = true) {
         };
     };
 
+    const methodVnpay = sumByMethod("VNPay");
     const methodVietQr = sumByMethod("ChuyenKhoan_VietQR");
     const methodCash = sumByMethod("TienMat");
     const methodVneid = sumByMethod("ViDienTu_VNeID");
 
-    // Phân loại Đã thu theo Đợt thu (Đợt 1 CLS vs Đợt 2 Khám & Thuốc)
     const sumByType = (typeCode) => {
         const list = paidInv.filter(i => i.loai_hoa_don === typeCode);
         return {
@@ -853,7 +1221,6 @@ function calculateHospitalRevenueSummary(usePeriodFilter = true) {
     const dot1ClsPaid = sumByType("Dot1_ThuTienCLS");
     const dot2ExamPaid = sumByType("Dot2_ThuTienKhamVaThuoc");
 
-    // 2. Nhóm CHƯA THU (Gồm Hóa đơn ChuaThu + Chỉ định CLS ChuaNop)
     const unpaidInvGoc = unpaidInv.reduce((s, i) => s + Number(i.tong_tien_goc || 0), 0);
     const unpaidInvBhyt = unpaidInv.reduce((s, i) => s + Number(i.tien_bhyt_chi_tra || 0), 0);
     const unpaidInvPatient = unpaidInv.reduce((s, i) => s + Number(i.tien_benh_nhan_tra || 0), 0);
@@ -875,7 +1242,6 @@ function calculateHospitalRevenueSummary(usePeriodFilter = true) {
     const unpaidTotalBhyt = unpaidInvBhyt + unpaidClsBhyt;
     const unpaidTotalPatient = unpaidInvPatient + unpaidClsPatient;
 
-    // 3. TỔNG CỘNG PHÁT SINH TOÀN TRẠM (1 + 2)
     const grandTotalCount = paidInv.length + unpaidTotalCount;
     const grandTotalGoc = paidGoc + unpaidTotalGoc;
     const grandTotalBhyt = paidBhyt + unpaidTotalBhyt;
@@ -891,6 +1257,7 @@ function calculateHospitalRevenueSummary(usePeriodFilter = true) {
         paidGoc,
         paidBhyt,
         paidPatient,
+        methodVnpay,
         methodVietQr,
         methodCash,
         methodVneid,
@@ -917,6 +1284,12 @@ function calculateHospitalRevenueSummary(usePeriodFilter = true) {
 // =========================================================================
 // 2. VIEW 1: THU PHÍ CẬN LÂM SÀNG (ĐỢT 1 • 10 DÒNG / TRANG)
 // =========================================================================
+function setAccClsToday() {
+    const dtEl = document.getElementById("acc-cls-date-filter");
+    if (dtEl) dtEl.value = formatYmdLocal(new Date());
+    renderAccountantClsTable(true);
+}
+
 function clearAccClsFilters() {
     const kwEl = document.getElementById("acc-cls-search");
     const stEl = document.getElementById("acc-cls-status-filter");
@@ -1055,6 +1428,12 @@ function renderAccountantClsTable(resetPage = true) {
 // =========================================================================
 // 3. VIEW 2: THU VIỆN PHÍ KHÁM & ĐƠN THUỐC (ĐỢT 2 • 10 HÓA ĐƠN / TRANG)
 // =========================================================================
+function setAccExamToday() {
+    const dtEl = document.getElementById("acc-inv-date-filter");
+    if (dtEl) dtEl.value = formatYmdLocal(new Date());
+    renderAccountantExamInvoices(true);
+}
+
 function clearAccExamFilters() {
     const kwEl = document.getElementById("acc-inv-search");
     const stEl = document.getElementById("acc-inv-status-filter");
@@ -1126,36 +1505,42 @@ function renderAccountantExamInvoices(resetPage = true) {
 
         const itemsHtml = displayItems.map(it => `
             <tr class="border-b border-slate-100">
-                <td class="py-1.5 font-semibold text-slate-800">${it.ten_hang_muc} <span class="text-[10px] text-slate-400">(${it.loai_hang_muc || "Viện phí"})</span></td>
+                <td class="py-1.5 font-semibold text-slate-800">${escapeAccHtml(it.ten_hang_muc)} <span class="text-[10px] text-slate-400">(${escapeAccHtml(it.loai_hang_muc || "Viện phí")})</span></td>
                 <td class="py-1.5 text-center">${it.so_luong}</td>
                 <td class="py-1.5 text-right">${Number(it.don_gia || 0).toLocaleString("vi-VN")}đ</td>
                 <td class="py-1.5 text-right font-bold text-teal-700">${Number(it.thanh_tien || 0).toLocaleString("vi-VN")}đ</td>
             </tr>
         `).join("");
 
+        const outsideNoteHtml = buildOutsideMedicinesNoticeHtml(inv.outside_medicines, false);
         const cleanDiag = String(inv.ket_luan_chan_doan || "Khám lâm sàng & Cận lâm sàng").replace(/^\[[A-Za-z0-9.]+\]\s*/, "");
 
         return `
             <div class="hospital-card rounded-2xl p-5 border ${isPaid ? 'border-slate-200' : 'border-2 border-rose-300'} space-y-3 text-xs">
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
-                        <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-2 flex-wrap">
                             <span class="px-2.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-bold">Hóa đơn #${inv.ma_hoa_don}</span>
                             <span class="text-slate-500 font-semibold">Hồ sơ #${inv.ma_ho_so_kham} • Phòng ${inv.so_phong || "P102"} (${inv.ten_khoa || ""})</span>
+                            ${Array.isArray(inv.outside_medicines) && inv.outside_medicines.length > 0 ? `
+                                <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] border border-amber-300">
+                                    Có ${inv.outside_medicines.length} thuốc mua ngoài (0đ)
+                                </span>
+                            ` : ""}
                         </div>
                         <h3 class="font-heading font-bold text-base text-slate-900 mt-1">
                             ${inv.ten_benh_nhan || "Bệnh nhân"} (Mã BN: #${inv.ma_benh_nhan} • VNeID: ${inv.vneid || "-"})
                             <span class="text-xs font-semibold text-emerald-700 ml-2">BHYT: ${inv.so_the_bhyt || "Không có"}</span>
                         </h3>
                         <p class="text-slate-600 mt-0.5">
-                            Chẩn đoán: <b>${cleanDiag}</b>
+                            Chẩn đoán: <b>${escapeAccHtml(cleanDiag)}</b>
                             • STK Bệnh nhân: <b class="text-indigo-700">${inv.stk_ngan_hang || "Chưa cập nhật"}</b>
                         </p>
                     </div>
 
                     <div class="flex items-center gap-2">
                         <span class="px-3 py-1 rounded-full font-bold ${isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}">
-                            ${isPaid ? `Đã thu (${inv.phuong_thuc_thanh_toan || 'VietQR'})` : 'Chờ thu viện phí'}
+                            ${isPaid ? `Đã thu (${formatPaymentMethodLabel(inv.phuong_thuc_thanh_toan, inv.ma_giao_dich_ngan_hang)})` : 'Chờ thu viện phí'}
                         </span>
                         ${!isPaid ? `
                             <button type="button" onclick="confirmCollectInvoice('${inv.ma_hoa_don}')"
@@ -1167,7 +1552,7 @@ function renderAccountantExamInvoices(resetPage = true) {
                             <button type="button" onclick="openInvoiceExportById('${inv.ma_hoa_don}')"
                                     class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-teal-600 text-teal-800 hover:text-white border border-teal-300 font-bold flex items-center gap-1.5 transition">
                                 <span class="material-symbols-outlined text-base">print</span>
-                                <span>Xuất / In Hóa Đơn</span>
+                                <span>Xuất Hóa Đơn (Excel / PDF)</span>
                             </button>
                         `}
                     </div>
@@ -1184,6 +1569,8 @@ function renderAccountantExamInvoices(resetPage = true) {
                     </thead>
                     <tbody>${itemsHtml}</tbody>
                 </table>
+
+                ${outsideNoteHtml}
 
                 <div class="pt-2 flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
                     <span>Tổng tiền gốc: <b>${Number(inv.tong_tien_goc || 0).toLocaleString("vi-VN")}đ</b></span>
@@ -1207,7 +1594,7 @@ function renderAccountantExamInvoices(resetPage = true) {
 }
 
 // =========================================================================
-// 4. VIEW 3: SỔ HÓA ĐƠN (LỌC THEO TUẦN / THÁNG / NĂM • 10 DÒNG / TRANG)
+// 4. VIEW 3: SỔ HÓA ĐƠN (LỌC THEO NGÀY / TUẦN / THÁNG / NĂM • 10 DÒNG / TRANG)
 // =========================================================================
 function ensureLedgerSummaryAndFilterDOM() {
     const tbody = document.getElementById("acc-ledger-tbody");
@@ -1226,7 +1613,6 @@ function ensureLedgerSummaryAndFilterDOM() {
     summaryContainer.id = "acc-ledger-summary-box";
     summaryContainer.className = "space-y-4 mb-4";
     summaryContainer.innerHTML = `
-        <!-- Thanh chọn kỳ thống kê theo Tuần / Tháng / Năm -->
         <div class="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div class="flex flex-wrap items-center gap-2.5">
                 <span class="font-extrabold text-teal-950 uppercase flex items-center gap-1.5">
@@ -1236,10 +1622,17 @@ function ensureLedgerSummaryAndFilterDOM() {
                 <select id="acc-ledger-period-type" onchange="onLedgerPeriodTypeChange()"
                         class="h-9 px-3 rounded-lg border-teal-300 bg-white text-xs font-bold text-teal-800">
                     <option value="ALL">Tất cả thời gian</option>
+                    <option value="DAY">Theo ngày</option>
                     <option value="WEEK">Theo tuần</option>
                     <option value="MONTH">Theo tháng</option>
                     <option value="YEAR">Theo năm</option>
                 </select>
+
+                <div id="acc-ledger-day-wrap" class="hidden flex items-center gap-2">
+                    <span class="text-slate-600 font-semibold">Chọn ngày:</span>
+                    <input id="acc-ledger-day-val" type="date" value="${todayYmd}" onchange="renderAccountantLedgerTable(true)"
+                           class="h-9 px-2.5 rounded-lg border-teal-300 bg-white text-xs font-semibold text-slate-800"/>
+                </div>
 
                 <div id="acc-ledger-week-wrap" class="hidden flex items-center gap-2">
                     <span class="text-slate-600 font-semibold">Chọn ngày trong tuần:</span>
@@ -1267,10 +1660,8 @@ function ensureLedgerSummaryAndFilterDOM() {
             </span>
         </div>
 
-        <!-- Khung Thống Kê Quyết Toán: Đã thu vs Chưa thu -->
         <div id="acc-ledger-live-cards" class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs"></div>
 
-        <!-- Thanh bộ lọc chi tiết Sổ hóa đơn -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
             <div class="lg:col-span-4">
                 <label class="font-bold text-slate-700 block mb-1">Tìm kiếm hóa đơn / bệnh nhân</label>
@@ -1292,6 +1683,7 @@ function ensureLedgerSummaryAndFilterDOM() {
                 <select id="acc-ledger-method" onchange="renderAccountantLedgerTable(true)"
                         class="w-full h-9 px-2.5 rounded-lg border-slate-300 bg-white text-xs font-semibold text-slate-700">
                     <option value="ALL">-- Tất cả phương thức --</option>
+                    <option value="VNPay">Thanh toán VNPay</option>
                     <option value="ChuyenKhoan_VietQR">Chuyển khoản VietQR</option>
                     <option value="TienMat">Tiền mặt tại Quầy P104</option>
                     <option value="ViDienTu_VNeID">Ví điện tử VNeID</option>
@@ -1308,7 +1700,6 @@ function ensureLedgerSummaryAndFilterDOM() {
     `;
     tableWrapper.parentElement.insertBefore(summaryContainer, tableWrapper);
 
-    // Chèn thêm phần tfoot tổng cộng cuối bảng Sổ hóa đơn
     if (tableEl && !document.getElementById("acc-ledger-tfoot")) {
         const tfoot = document.createElement("tfoot");
         tfoot.id = "acc-ledger-tfoot";
@@ -1343,6 +1734,7 @@ function populateLedgerYearOptions() {
 
 function onLedgerPeriodTypeChange() {
     const type = document.getElementById("acc-ledger-period-type")?.value || "ALL";
+    document.getElementById("acc-ledger-day-wrap")?.classList.toggle("hidden", type !== "DAY");
     document.getElementById("acc-ledger-week-wrap")?.classList.toggle("hidden", type !== "WEEK");
     document.getElementById("acc-ledger-month-wrap")?.classList.toggle("hidden", type !== "MONTH");
     document.getElementById("acc-ledger-year-wrap")?.classList.toggle("hidden", type !== "YEAR");
@@ -1377,7 +1769,6 @@ function renderAccountantLedgerTable(resetPage = true) {
 
     const stats = calculateHospitalRevenueSummary(true);
 
-    // Cập nhật 4 thẻ KPI trên cùng của Sổ hóa đơn theo đúng kỳ đang chọn
     const setKpi = (id, text) => {
         const el = document.getElementById(id);
         if (el) el.textContent = text;
@@ -1392,11 +1783,9 @@ function renderAccountantLedgerTable(resetPage = true) {
         periodBadge.textContent = `Kỳ đang xem: ${stats.period.label}`;
     }
 
-    // Vẽ 3 thẻ Tổng hợp Doanh thu (Đã thu / Chưa thu / Tổng phát sinh) theo kỳ
     const liveCards = document.getElementById("acc-ledger-live-cards");
     if (liveCards) {
         liveCards.innerHTML = `
-            <!-- Thẻ 1: Tổng tiền Bệnh viện ĐÃ THU -->
             <div class="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2">
                 <div class="flex items-center justify-between">
                     <span class="font-extrabold text-emerald-900 uppercase">1. TỔNG TIỀN BỆNH VIỆN ĐÃ THU (${stats.paidInv.length} HĐ)</span>
@@ -1409,7 +1798,6 @@ function renderAccountantLedgerTable(resetPage = true) {
                 </div>
             </div>
 
-            <!-- Thẻ 2: Tổng tiền Bệnh viện CHƯA THU -->
             <div class="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-2">
                 <div class="flex items-center justify-between">
                     <span class="font-extrabold text-amber-900 uppercase">2. TỔNG TIỀN BỆNH VIỆN CHƯA THU (${stats.unpaidTotalCount} khoản)</span>
@@ -1422,7 +1810,6 @@ function renderAccountantLedgerTable(resetPage = true) {
                 </div>
             </div>
 
-            <!-- Thẻ 3: Tổng cộng phát sinh toàn viện -->
             <div class="p-4 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-2">
                 <div class="flex items-center justify-between">
                     <span class="font-extrabold text-teal-950 uppercase">3. TỔNG PHÁT SINH TRONG KỲ (${stats.grandTotalCount} khoản)</span>
@@ -1443,7 +1830,7 @@ function renderAccountantLedgerTable(resetPage = true) {
 
     const list = stats.allInvoices.filter(inv => {
         if (statusFilter !== "ALL" && inv.trang_thai_thu !== statusFilter) return false;
-        if (methodFilter !== "ALL" && (inv.phuong_thuc_thanh_toan || "ChuyenKhoan_VietQR") !== methodFilter) return false;
+        if (methodFilter !== "ALL" && resolveInvoiceMethodCode(inv) !== methodFilter) return false;
         if (!keyword) return true;
         return (inv.ten_benh_nhan || "").toLowerCase().includes(keyword) ||
                String(inv.ma_hoa_don || "").toLowerCase().includes(keyword) ||
@@ -1463,6 +1850,9 @@ function renderAccountantLedgerTable(resetPage = true) {
 
         tbody.innerHTML = pageRows.map(inv => {
             const isPaid = inv.trang_thai_thu === "DaThu";
+            const outsideCount = Array.isArray(inv.outside_medicines) ? inv.outside_medicines.length : 0;
+            const outsideTitle = outsideCount > 0 ? escapeAccHtml(formatOutsideMedicinesListText(inv.outside_medicines)) : "";
+
             return `
                 <tr class="hover:bg-slate-50">
                     <td class="p-3.5 font-bold text-teal-700">
@@ -1472,9 +1862,17 @@ function renderAccountantLedgerTable(resetPage = true) {
                     <td class="p-3.5 font-bold text-slate-900">
                         ${inv.ten_benh_nhan || "-"} (VNeID: ${inv.vneid || "-"})<br/>
                         <span class="text-[11px] text-slate-500 font-normal">Hồ sơ #${inv.ma_ho_so_kham} • STK BN: <b>${inv.stk_ngan_hang || "-"}</b></span>
+                        ${outsideCount > 0 ? `
+                            <div class="mt-1">
+                                <span title="Thuốc hết kho mua ngoài (0đ): ${outsideTitle}"
+                                      class="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                                    + ${outsideCount} thuốc mua ngoài (0đ)
+                                </span>
+                            </div>
+                        ` : ""}
                     </td>
                     <td class="p-3.5">
-                        <span class="font-bold text-slate-800">${inv.phuong_thuc_thanh_toan || "ChuyenKhoan_VietQR"}</span><br/>
+                        <span class="font-bold text-slate-800">${formatPaymentMethodLabel(inv.phuong_thuc_thanh_toan, inv.ma_giao_dich_ngan_hang)}</span><br/>
                         <span class="text-[10px] text-teal-700 font-semibold">STK Viện: ${inv.stk_benh_vien || "0041000888999 - VCB"}</span>
                     </td>
                     <td class="p-3.5 font-semibold">${Number(inv.tong_tien_goc || 0).toLocaleString("vi-VN")}đ</td>
@@ -1516,7 +1914,6 @@ function renderAccountantLedgerTable(resetPage = true) {
         );
     }
 
-    // Vẽ phần chân bảng (TFOOT) tổng hợp Đã thu / Chưa thu / Tổng cộng theo kỳ
     const tfoot = document.getElementById("acc-ledger-tfoot");
     if (tfoot) {
         tfoot.innerHTML = `
@@ -1546,7 +1943,7 @@ function renderAccountantLedgerTable(resetPage = true) {
 }
 
 // =========================================================================
-// 5. HỆ THỐNG BÁO CÁO QUYẾT TOÁN DOANH THU EXCEL (.XLS CÓ KẺ BẢNG & .CSV)
+// 5. HỆ THỐNG BÁO CÁO QUYẾT TOÁN DOANH THU RA EXCEL (.XLS) & PDF
 // =========================================================================
 function ensureRevenueReportModalDOM() {
     if (document.getElementById("revenue-report-modal")) return;
@@ -1564,7 +1961,7 @@ function ensureRevenueReportModalDOM() {
                             Báo Cáo Quyết Toán Doanh Thu Viện Phí & Quỹ BHYT
                         </h3>
                         <p class="text-[11px] text-teal-100">
-                            Tổng hợp đầy đủ theo kỳ đang chọn: Đã thu, Chưa thu, Quỹ BHYT chi trả, Thực thu bệnh nhân & Sổ chi tiết
+                            Tổng hợp đầy đủ theo kỳ đang chọn: Đã thu, Chưa thu, Quỹ BHYT chi trả, Thực thu bệnh nhân & Sổ chi tiết (Xuất Excel / PDF)
                         </p>
                     </div>
                 </div>
@@ -1583,20 +1980,15 @@ function ensureRevenueReportModalDOM() {
                 </button>
 
                 <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" onclick="downloadRevenueCsvFile()"
-                            class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition">
-                        <span class="material-symbols-outlined text-base">table_view</span>
-                        <span>Tải File CSV (.csv)</span>
-                    </button>
                     <button type="button" onclick="downloadRevenueExcelFile()"
                             class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md transition">
-                        <span class="material-symbols-outlined text-base">download</span>
-                        <span>Tải File Excel Chuẩn Kế Toán (.xls)</span>
+                        <span class="material-symbols-outlined text-base">table_view</span>
+                        <span>Xuất Excel (.xls)</span>
                     </button>
                     <button type="button" onclick="printRevenueReport()"
-                            class="px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition">
-                        <span class="material-symbols-outlined text-base">print</span>
-                        <span>In Báo Cáo / Xuất PDF</span>
+                            class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md transition">
+                        <span class="material-symbols-outlined text-base">picture_as_pdf</span>
+                        <span>Xuất PDF / In Báo Cáo</span>
                     </button>
                 </div>
             </div>
@@ -1630,8 +2022,6 @@ function exportInvoicesCsv() {
     const modal = document.getElementById("revenue-report-modal");
     modal.classList.remove("hidden");
     modal.classList.add("flex");
-
-    downloadRevenueExcelFile();
 }
 
 function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
@@ -1643,7 +2033,7 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
             <td style="font-weight:bold; padding:6px; border:1px solid #cbd5e1;">${inv.ten_benh_nhan || "-"} (#${inv.ma_benh_nhan || "-"})</td>
             <td style="mso-number-format:'\\@'; font-family:monospace; padding:6px; border:1px solid #cbd5e1;">${inv.vneid || "-"}</td>
             <td style="padding:6px; border:1px solid #cbd5e1;">${inv.loai_hoa_don === "Dot1_ThuTienCLS" ? "Đợt 1: Thu CLS" : "Đợt 2: Khám & Thuốc"}</td>
-            <td style="padding:6px; border:1px solid #cbd5e1;">${formatPaymentMethodLabel(inv.phuong_thuc_thanh_toan)}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1;">${formatPaymentMethodLabel(inv.phuong_thuc_thanh_toan, inv.ma_giao_dich_ngan_hang)}</td>
             <td style="mso-number-format:'\\@'; font-family:monospace; padding:6px; border:1px solid #cbd5e1;">${inv.ma_giao_dich_ngan_hang || "-"}</td>
             <td style="text-align:right; font-weight:bold; padding:6px; border:1px solid #cbd5e1;">${Number(inv.tong_tien_goc || 0).toLocaleString("vi-VN")}</td>
             <td style="text-align:right; color:#0f766e; font-weight:bold; padding:6px; border:1px solid #cbd5e1;">${Number(inv.tien_bhyt_chi_tra || 0).toLocaleString("vi-VN")}</td>
@@ -1812,21 +2202,28 @@ function buildRevenueReportHtmlContent(stats, reporterName, nowStr) {
                 </thead>
                 <tbody>
                     <tr>
-                        <td style="padding:6px 8px; border:1px solid #cbd5e1;">1. Thu qua Chuyển khoản Ngân hàng (VietQR)</td>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1;">1. Thu qua Cổng thanh toán trực tuyến VNPay</td>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:center;">${stats.methodVnpay.count} HĐ</td>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodVnpay.goc.toLocaleString("vi-VN")}</td>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodVnpay.bhyt.toLocaleString("vi-VN")}</td>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right; font-weight:bold; color:#0284c7;">${stats.methodVnpay.bn.toLocaleString("vi-VN")}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1;">2. Thu qua Chuyển khoản Ngân hàng (VietQR)</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:center;">${stats.methodVietQr.count} HĐ</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodVietQr.goc.toLocaleString("vi-VN")}</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodVietQr.bhyt.toLocaleString("vi-VN")}</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right; font-weight:bold; color:#047857;">${stats.methodVietQr.bn.toLocaleString("vi-VN")}</td>
                     </tr>
                     <tr>
-                        <td style="padding:6px 8px; border:1px solid #cbd5e1;">2. Thu Tiền mặt trực tiếp tại Quầy P104</td>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1;">3. Thu Tiền mặt trực tiếp tại Quầy P104</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:center;">${stats.methodCash.count} HĐ</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodCash.goc.toLocaleString("vi-VN")}</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodCash.bhyt.toLocaleString("vi-VN")}</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right; font-weight:bold; color:#047857;">${stats.methodCash.bn.toLocaleString("vi-VN")}</td>
                     </tr>
                     <tr>
-                        <td style="padding:6px 8px; border:1px solid #cbd5e1;">3. Thu qua Ví điện tử định danh VNeID</td>
+                        <td style="padding:6px 8px; border:1px solid #cbd5e1;">4. Thu qua Ví điện tử định danh VNeID</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:center;">${stats.methodVneid.count} HĐ</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodVneid.goc.toLocaleString("vi-VN")}</td>
                         <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right;">${stats.methodVneid.bhyt.toLocaleString("vi-VN")}</td>
@@ -1950,6 +2347,11 @@ function downloadRevenueExcelFile() {
               xmlns="http://www.w3.org/TR/REC-html40">
         <head>
             <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+            <style>
+                body { font-family: Arial, sans-serif; color: #0f172a; }
+                table { border-collapse: collapse; }
+                br { mso-data-placement: same-cell; }
+            </style>
             <!--[if gte mso 9]>
             <xml>
                 <x:ExcelWorkbook>
@@ -1958,6 +2360,11 @@ function downloadRevenueExcelFile() {
                             <x:Name>Bao_Cao_Doanh_Thu_TTYT</x:Name>
                             <x:WorksheetOptions>
                                 <x:DisplayGridlines/>
+                                <x:Print>
+                                    <x:ValidPrinterInfo/>
+                                    <x:HorizontalResolution>600</x:HorizontalResolution>
+                                    <x:VerticalResolution>600</x:VerticalResolution>
+                                </x:Print>
                             </x:WorksheetOptions>
                         </x:ExcelWorksheet>
                     </x:ExcelWorksheets>
@@ -1974,121 +2381,19 @@ function downloadRevenueExcelFile() {
     const blob = new Blob(["\uFEFF" + excelDoc], {
         type: "application/vnd.ms-excel;charset=utf-8;"
     });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    link.href = url;
     link.download = `Bao_Cao_Quyet_Toan_Doanh_Thu_TTYT_Hai_Chau_${dateStamp}.xls`;
     link.click();
-}
-
-function downloadRevenueCsvFile() {
-    if (!cachedAccountantData) return;
-    const stats = calculateHospitalRevenueSummary(true);
-    const user = getCurrentUser();
-    const reporterName = (user && user.ho_ten) ? user.ho_ten : "CN. Lê Thị Thu Ngân";
-    const nowStr = new Date().toLocaleString("vi-VN");
-    const dateStamp = new Date().toISOString().substring(0, 10);
-
-    const esc = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
-
-    const rows = [
-        ["SỞ Y TẾ TP. ĐÀ NẴNG - TRUNG TÂM Y TẾ PHƯỜNG HẢI CHÂU"],
-        ["BÁO CÁO QUYẾT TOÁN DOANH THU VIỆN PHÍ & QUỸ BẢO HIỂM Y TẾ (PHÒNG TÀI CHÍNH - KẾ TOÁN P104)"],
-        ["Kỳ thống kê:", stats.period.label, "Thời gian xuất báo cáo:", nowStr, "Người lập biểu:", reporterName],
-        [],
-        ["I. BẢNG TỔNG HỢP DOANH THU BỆNH VIỆN (ĐÃ THU & CHƯA THU)"],
-        ["STT", "Chỉ Tiêu Tổng Hợp", "Số Lượng", "Tổng Chi Phí Gốc (VNĐ)", "Quỹ BHYT Chi Trả (VNĐ)", "Bệnh Nhân Đồng Chi Trả (VNĐ)"],
-        [1, "TỔNG TIỀN BỆNH VIỆN ĐÃ THU (Hóa đơn Đã thu)", `${stats.paidInv.length} hóa đơn`, stats.paidGoc, stats.paidBhyt, stats.paidPatient],
-        [2, "TỔNG TIỀN BỆNH VIỆN CHƯA THU (Đang chờ thu)", `${stats.unpaidTotalCount} khoản`, stats.unpaidTotalGoc, stats.unpaidTotalBhyt, stats.unpaidTotalPatient],
-        ["2.1", "  - Hóa đơn Khám & Đơn thuốc chưa thu (Đợt 2)", `${stats.unpaidInv.length} hóa đơn`, stats.unpaidInvGoc, stats.unpaidInvBhyt, stats.unpaidInvPatient],
-        ["2.2", "  - Chỉ định Cận lâm sàng chưa nộp phí (Đợt 1)", `${stats.unpaidCls.length} chỉ định`, stats.unpaidClsGoc, stats.unpaidClsBhyt, stats.unpaidClsPatient],
-        [3, "TỔNG CỘNG DOANH THU PHÁT SINH TRONG KỲ (1 + 2)", `${stats.grandTotalCount} khoản`, stats.grandTotalGoc, stats.grandTotalBhyt, stats.grandTotalPatient],
-        [],
-        ["II. PHÂN TÍCH DOANH THU ĐÃ THU THEO PHƯƠNG THỨC THANH TOÁN & ĐỢT THU"],
-        ["Phân Loại", "Số Lượng HĐ", "Tổng Chi Phí Gốc (VNĐ)", "Quỹ BHYT Chi Trả (VNĐ)", "Thực Thu Bệnh Nhân (VNĐ)"],
-        ["1. Chuyển khoản VietQR", stats.methodVietQr.count, stats.methodVietQr.goc, stats.methodVietQr.bhyt, stats.methodVietQr.bn],
-        ["2. Tiền mặt tại Quầy P104", stats.methodCash.count, stats.methodCash.goc, stats.methodCash.bhyt, stats.methodCash.bn],
-        ["3. Ví điện tử VNeID", stats.methodVneid.count, stats.methodVneid.goc, stats.methodVneid.bhyt, stats.methodVneid.bn],
-        ["4. Thu Đợt 1 (Phí Cận lâm sàng)", stats.dot1ClsPaid.count, stats.dot1ClsPaid.goc, stats.dot1ClsPaid.bhyt, stats.dot1ClsPaid.bn],
-        ["5. Thu Đợt 2 (Phí Khám & Đơn thuốc)", stats.dot2ExamPaid.count, stats.dot2ExamPaid.goc, stats.dot2ExamPaid.bhyt, stats.dot2ExamPaid.bn],
-        [],
-        ["III. DANH SÁCH CHI TIẾT CÁC HÓA ĐƠN ĐÃ THU"],
-        ["STT", "Mã Hóa Đơn", "Mã Hồ Sơ", "Họ Tên Bệnh Nhân", "VNeID", "STK Bệnh Nhân", "Loại Hóa Đơn", "Phương Thức Thanh Toán", "Mã Giao Dịch NH", "Tổng Tiền Gốc", "BHYT Chi Trả", "Thực Thu Bệnh Nhân", "Thời Gian Thu"]
-    ];
-
-    stats.paidInv.forEach((i, idx) => {
-        rows.push([
-            idx + 1,
-            i.ma_hoa_don,
-            i.ma_ho_so_kham || "",
-            i.ten_benh_nhan || "",
-            `="${i.vneid || ""}"`,
-            i.stk_ngan_hang || "",
-            i.loai_hoa_don === "Dot1_ThuTienCLS" ? "Đợt 1: Thu CLS" : "Đợt 2: Khám & Thuốc",
-            formatPaymentMethodLabel(i.phuong_thuc_thanh_toan),
-            i.ma_giao_dich_ngan_hang || "",
-            i.tong_tien_goc,
-            i.tien_bhyt_chi_tra,
-            i.tien_benh_nhan_tra,
-            i.thoi_gian_thu || ""
-        ]);
-    });
-
-    rows.push(["", "", "", "", "", "", "", "", "TỔNG CỘNG ĐÃ THU:", stats.paidGoc, stats.paidBhyt, stats.paidPatient, ""]);
-    rows.push([]);
-    rows.push(["IV. DANH SÁCH CHI TIẾT CÁC KHOẢN CHƯA THU (HÓA ĐƠN CHỜ THU & CHỈ ĐỊNH CLS CHỜ NỘP PHÍ)"]);
-    rows.push(["STT", "Mã Chứng Từ", "Mã Hồ Sơ", "Họ Tên Bệnh Nhân", "VNeID", "Thẻ BHYT", "Nội Dung Khoản Chưa Thu", "Tổng Tiền Gốc", "BHYT Dự Kiến Chi Trả", "Bệnh Nhân Còn Phải Nộp", "Trạng Thái"]);
-
-    let sttUnpaid = 1;
-    stats.unpaidInv.forEach(i => {
-        rows.push([
-            sttUnpaid++,
-            `HĐ #${i.ma_hoa_don}`,
-            i.ma_ho_so_kham || "",
-            i.ten_benh_nhan || "",
-            `="${i.vneid || ""}"`,
-            i.so_the_bhyt || "Không BHYT",
-            `Đợt 2: Viện phí Khám & Đơn thuốc (${i.ten_khoa || "Chuyên khoa"})`,
-            i.tong_tien_goc,
-            i.tien_bhyt_chi_tra,
-            i.tien_benh_nhan_tra,
-            "Chờ thu Hóa đơn"
-        ]);
-    });
-
-    stats.unpaidCls.forEach(c => {
-        const gia = Number(c.don_gia_cls || 0);
-        const bhyt = c.so_the_bhyt ? Math.round(gia * 0.8) : 0;
-        const bn = gia - bhyt;
-        rows.push([
-            sttUnpaid++,
-            `CLS #${c.ma_chi_dinh_cls}`,
-            c.ma_ho_so_kham || "",
-            c.ten_benh_nhan || "",
-            `="${c.vneid || ""}"`,
-            c.so_the_bhyt || "Không BHYT",
-            `Đợt 1: ${c.ten_dich_vu_cls || "Dịch vụ CLS"}`,
-            gia,
-            bhyt,
-            bn,
-            "Chờ thu phí CLS"
-        ]);
-    });
-
-    rows.push(["", "", "", "", "", "", "TỔNG CỘNG CHƯA THU:", stats.unpaidTotalGoc, stats.unpaidTotalBhyt, stats.unpaidTotalPatient, ""]);
-
-    const csvContent = "\uFEFF" + rows.map(r => r.map(esc).join(",")).join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `Bao_Cao_Doanh_Thu_TTYT_Hai_Chau_${dateStamp}.csv`;
-    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function printRevenueReport() {
     const area = document.getElementById("revenue-report-preview-body");
     if (!area) return;
 
-    const printWin = window.open("", "_blank", "width=1000,height=780");
+    const printWin = window.open("", "_blank", "width=1100,height=780");
     if (!printWin) {
         window.print();
         return;
@@ -2099,13 +2404,35 @@ function printRevenueReport() {
         <html lang="vi">
         <head>
             <meta charset="utf-8"/>
-            <title>Báo Cáo Quyết Toán Doanh Thu Viện Phí - TTYT Phường Hải Châu</title>
+            <title>Bao_Cao_Quyet_Toan_Doanh_Thu_TTYT_Hai_Chau</title>
             <style>
                 @page { size: A4 landscape; margin: 12mm; }
-                body { font-family: Arial, sans-serif; background: #fff; color: #0f172a; margin: 0; }
+                body { font-family: Arial, sans-serif; background: #fff; color: #0f172a; margin: 0; padding: 12px; }
+                thead { display: table-header-group; }
+                tr { break-inside: avoid; page-break-inside: avoid; }
+                .pdf-toolbar {
+                    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                    padding: 10px 14px; margin-bottom: 14px; border-radius: 10px;
+                    background: #f0fdfa; border: 1px solid #99f6e4; font-size: 12px;
+                }
+                .pdf-toolbar button {
+                    padding: 8px 16px; border-radius: 8px; border: 0; cursor: pointer;
+                    background: #0d9488; color: #fff; font-weight: 700; font-size: 12px;
+                }
+                @media print {
+                    body { padding: 0; }
+                    .no-print { display: none !important; }
+                }
             </style>
         </head>
         <body>
+            <div class="pdf-toolbar no-print">
+                <div>
+                    <b>Xuất PDF Báo Cáo Quyết Toán Doanh Thu Viện Phí</b> —
+                    Trong hộp thoại in, chọn máy in đích <b>"Lưu dưới dạng PDF / Save as PDF"</b>.
+                </div>
+                <button type="button" onclick="window.print()">Lưu PDF / In ngay</button>
+            </div>
             ${area.innerHTML}
             <script>
                 window.onload = function() {
@@ -2121,14 +2448,14 @@ function printRevenueReport() {
 }
 
 // =========================================================================
-// 6. MODAL THANH TOÁN VIỆN PHÍ VỀ STK BỆNH VIỆN & TỰ ĐỘNG XUẤT HÓA ĐƠN
+// 6. MODAL THANH TOÁN VIỆN PHÍ (VNPAY / VNEID / TIỀN MẶT) & XUẤT HÓA ĐƠN
 // =========================================================================
 function ensureHospitalPaymentModalExists() {
     if (document.getElementById("hospital-payment-modal")) return;
 
     const modal = document.createElement("div");
     modal.id = "hospital-payment-modal";
-    modal.className = "hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4";
+    modal.className = "hidden fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4";
     modal.innerHTML = `
         <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
             <div class="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -2163,13 +2490,15 @@ function ensureHospitalPaymentModalExists() {
                 </div>
             </div>
 
+            <div id="pay-modal-outside-meds-note" class="hidden"></div>
+
             <div>
                 <label class="font-bold text-slate-700 block mb-1.5">Phương thức thanh toán *</label>
                 <div class="grid grid-cols-3 gap-2">
-                    <label class="p-2.5 rounded-xl border border-slate-300 has-[:checked]:border-2 has-[:checked]:border-teal-600 has-[:checked]:bg-teal-50/50 cursor-pointer text-center">
-                        <input type="radio" name="hospital_pay_method" value="ChuyenKhoan_VietQR" checked onchange="toggleVietQrDisplay()" class="hidden"/>
-                        <span class="material-symbols-outlined text-teal-600 text-xl block">qr_code_scanner</span>
-                        <span class="font-bold text-[11px] block mt-0.5">Chuyển khoản VietQR</span>
+                    <label class="p-2.5 rounded-xl border border-slate-300 has-[:checked]:border-2 has-[:checked]:border-sky-600 has-[:checked]:bg-sky-50/60 cursor-pointer text-center">
+                        <input type="radio" name="hospital_pay_method" value="VNPay" checked onchange="toggleVietQrDisplay()" class="hidden"/>
+                        <span class="material-symbols-outlined text-sky-600 text-xl block">credit_card</span>
+                        <span class="font-bold text-[11px] block mt-0.5 text-sky-900">Thanh toán VNPay</span>
                     </label>
                     <label class="p-2.5 rounded-xl border border-slate-300 has-[:checked]:border-2 has-[:checked]:border-red-600 has-[:checked]:bg-red-50/40 cursor-pointer text-center">
                         <input type="radio" name="hospital_pay_method" value="ViDienTu_VNeID" onchange="toggleVietQrDisplay()" class="hidden"/>
@@ -2184,28 +2513,49 @@ function ensureHospitalPaymentModalExists() {
                 </div>
             </div>
 
-            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4">
-                <img id="vietqr-img-preview" src="" alt="VietQR TTYT Hải Châu" class="w-28 h-28 rounded-xl border border-slate-300 bg-white p-1 shrink-0 object-contain"/>
+            <!-- Hộp thông tin Cổng thanh toán VNPay -->
+            <div id="vnpay-info-box" class="p-3.5 rounded-xl bg-sky-50/80 border border-sky-200 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded bg-sky-600 text-white font-extrabold text-[10px] tracking-wide">VNPAY GATEWAY</span>
+                        <span class="font-bold text-sky-950 text-xs">Chuyển khoản / Thẻ ATM / VNPAY-QR</span>
+                    </div>
+                    <span class="text-[10px] font-bold text-emerald-700">Tự động đối soát</span>
+                </div>
+                <div class="text-[11px] text-slate-600 leading-relaxed">
+                    Hệ thống sẽ chuyển sang <b>Cổng thanh toán VNPay</b> để hoàn tất giao dịch. Sau khi thanh toán thành công, hóa đơn điện tử sẽ tự động được chốt <b>Đã thu</b>, gửi về Gmail bệnh nhân và mở khóa bước tiếp theo.
+                </div>
+                <div class="flex items-center justify-between p-2 rounded-lg bg-white border border-sky-200 text-[11px]">
+                    <span class="text-slate-500 font-semibold">Nội dung thanh toán:</span>
+                    <span id="pay-modal-vnpay-content" class="font-mono font-bold text-sky-800">TTYT HC THANH TOAN</span>
+                </div>
+            </div>
+
+            <!-- Hộp QR / Mã giao dịch cho VNeID & Tiền mặt -->
+            <div id="manual-pay-detail-box" class="hidden p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4">
+                <img id="vietqr-img-preview" src="" alt="QR TTYT Hải Châu" class="w-28 h-28 rounded-xl border border-slate-300 bg-white p-1 shrink-0 object-contain"/>
                 <div class="space-y-1.5 flex-1">
                     <span id="vietqr-badge-label" class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Quét mã chuyển về STK Bệnh viện</span>
                     <div id="pay-modal-transfer-content" class="p-2 rounded bg-white border border-slate-300 font-mono font-bold text-teal-700 text-xs">
                         TTYT HC THANH TOAN
                     </div>
                     <div>
-                        <label id="pay-modal-tx-label" class="font-bold text-slate-700 block mb-0.5">Mã giao dịch ngân hàng:</label>
+                        <label id="pay-modal-tx-label" class="font-bold text-slate-700 block mb-0.5">Mã giao dịch:</label>
                         <input id="pay-modal-tx-code" type="text" class="w-full h-8 px-2.5 rounded-lg border-slate-300 font-mono font-bold text-emerald-800 text-xs"/>
                     </div>
                 </div>
             </div>
 
+            <div id="pay-modal-error-box" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-semibold leading-relaxed"></div>
+
             <div class="flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button type="button" onclick="closeHospitalPaymentModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">
                     Hủy
                 </button>
-                <button type="button" onclick="submitConfirmHospitalPayment()"
-                        class="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold flex items-center gap-1.5 shadow-lg transition">
-                    <span class="material-symbols-outlined text-base">receipt_long</span>
-                    <span>Xác Nhận Thu Tiền & Xuất Hóa Đơn</span>
+                <button type="button" id="btn-submit-hospital-payment" onclick="submitConfirmHospitalPayment()"
+                        class="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold flex items-center gap-1.5 shadow-lg transition">
+                    <span class="material-symbols-outlined text-base">open_in_new</span>
+                    <span>Thanh Toán Qua Cổng VNPay</span>
                 </button>
             </div>
         </div>
@@ -2214,7 +2564,12 @@ function ensureHospitalPaymentModalExists() {
 }
 
 function toggleVietQrDisplay() {
-    const method = document.querySelector('input[name="hospital_pay_method"]:checked')?.value || "ChuyenKhoan_VietQR";
+    setPayModalError("");
+    const method = document.querySelector('input[name="hospital_pay_method"]:checked')?.value || "VNPay";
+    const vnpayBox = document.getElementById("vnpay-info-box");
+    const manualBox = document.getElementById("manual-pay-detail-box");
+    const submitBtn = document.getElementById("btn-submit-hospital-payment");
+
     const txInput = document.getElementById("pay-modal-tx-code");
     const qrImg = document.getElementById("vietqr-img-preview");
     const qrBadge = document.getElementById("vietqr-badge-label");
@@ -2222,26 +2577,63 @@ function toggleVietQrDisplay() {
     const txLabel = document.getElementById("pay-modal-tx-label");
     const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").substring(2, 12);
 
+    const isVnpay = method === "VNPay";
     const isCash = method === "TienMat";
+
+    if (vnpayBox) vnpayBox.classList.toggle("hidden", !isVnpay);
+    if (manualBox) manualBox.classList.toggle("hidden", isVnpay);
+
+    if (submitBtn) {
+        submitBtn.disabled = false;
+        if (isVnpay) {
+            submitBtn.className = "px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold flex items-center gap-1.5 shadow-lg transition";
+            submitBtn.innerHTML = `
+                <span class="material-symbols-outlined text-base">open_in_new</span>
+                <span>Thanh Toán Qua Cổng VNPay</span>
+            `;
+        } else {
+            submitBtn.className = "px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold flex items-center gap-1.5 shadow-lg transition";
+            submitBtn.innerHTML = `
+                <span class="material-symbols-outlined text-base">receipt_long</span>
+                <span>Xác Nhận Thu Tiền & Xuất Hóa Đơn</span>
+            `;
+        }
+    }
+
+    if (isVnpay) return;
+
     if (qrImg) qrImg.classList.toggle("hidden", isCash);
     if (qrBadge) qrBadge.classList.toggle("hidden", isCash);
     if (transferBox) transferBox.classList.toggle("hidden", isCash);
 
     if (isCash) {
         if (txLabel) txLabel.textContent = "Mã phiếu thu tiền mặt tại Quầy P104:";
-        txInput.value = `TM-P104-${stamp}`;
+        if (txInput) txInput.value = `TM-P104-${stamp}`;
     } else if (method === "ViDienTu_VNeID") {
         if (txLabel) txLabel.textContent = "Mã giao dịch VNeID:";
-        txInput.value = `VNEID-PAY-${stamp}`;
+        if (txInput) txInput.value = `VNEID-PAY-${stamp}`;
     } else {
         if (txLabel) txLabel.textContent = "Mã giao dịch ngân hàng:";
-        txInput.value = `VCB-FT${stamp}`;
+        if (txInput) txInput.value = `VCB-FT${stamp}`;
+    }
+}
+
+function setPayModalError(msg = "") {
+    const errBox = document.getElementById("pay-modal-error-box");
+    if (!errBox) return;
+    if (!msg) {
+        errBox.classList.add("hidden");
+        errBox.innerHTML = "";
+    } else {
+        errBox.classList.remove("hidden");
+        errBox.innerHTML = `<div class="flex items-start gap-2"><span class="material-symbols-outlined text-base text-rose-600 shrink-0 mt-0.5">error</span><span>${escapeAccHtml(msg)}</span></div>`;
     }
 }
 
 function closeHospitalPaymentModal() {
     const modal = document.getElementById("hospital-payment-modal");
     if (modal) modal.classList.add("hidden");
+    setPayModalError("");
     pendingPaymentData = null;
 }
 
@@ -2256,17 +2648,29 @@ function confirmCollectCls(maChiDinh, maHoSo, tenBenhNhan, soTienBnTra) {
         ma_chi_dinh_cls: String(maChiDinh),
         ma_ho_so_kham: String(maHoSo),
         ten_benh_nhan: tenBenhNhan,
-        amount: soTienBnTra
+        amount: Number(soTienBnTra || 0)
     };
+
+    const outsideNoteBox = document.getElementById("pay-modal-outside-meds-note");
+    if (outsideNoteBox) {
+        outsideNoteBox.className = "hidden";
+        outsideNoteBox.innerHTML = "";
+    }
 
     const transferNote = `TTYT HC CLS ${maHoSo}`;
     document.getElementById("pay-modal-title").textContent = `Thu Phí CLS - BN: ${tenBenhNhan}`;
     document.getElementById("pay-modal-patient-stk").value = clsItem?.stk_ngan_hang || "";
     document.getElementById("pay-modal-hospital-stk").value = "0041000888999 - Vietcombank (TTYT Phường Hải Châu)";
-    document.getElementById("pay-modal-amount").textContent = Number(soTienBnTra).toLocaleString("vi-VN") + "đ";
+    document.getElementById("pay-modal-amount").textContent = Number(soTienBnTra || 0).toLocaleString("vi-VN") + "đ";
     document.getElementById("pay-modal-transfer-content").textContent = transferNote;
+    const vnpContentEl = document.getElementById("pay-modal-vnpay-content");
+    if (vnpContentEl) vnpContentEl.textContent = transferNote;
     document.getElementById("vietqr-img-preview").src =
         `https://img.vietqr.io/image/VCB-0041000888999-compact2.png?amount=${soTienBnTra}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent("TTYT PHUONG HAI CHAU")}`;
+
+    const defaultVal = Number(soTienBnTra || 0) >= 5000 ? "VNPay" : "TienMat";
+    const radioEl = document.querySelector(`input[name="hospital_pay_method"][value="${defaultVal}"]`);
+    if (radioEl) radioEl.checked = true;
 
     toggleVietQrDisplay();
     document.getElementById("hospital-payment-modal").classList.remove("hidden");
@@ -2288,14 +2692,32 @@ function confirmCollectInvoice(maHoaDon) {
         amount: amount
     };
 
+    const outsideNoteBox = document.getElementById("pay-modal-outside-meds-note");
+    if (outsideNoteBox) {
+        const outsideMeds = inv?.outside_medicines || [];
+        if (outsideMeds.length > 0) {
+            outsideNoteBox.className = "";
+            outsideNoteBox.innerHTML = buildOutsideMedicinesNoticeHtml(outsideMeds, true);
+        } else {
+            outsideNoteBox.className = "hidden";
+            outsideNoteBox.innerHTML = "";
+        }
+    }
+
     const transferNote = `TTYT HC ${maHoaDon}`;
     document.getElementById("pay-modal-title").textContent = `Thu Viện Phí Hóa Đơn #${maHoaDon} - ${tenBn}`;
     document.getElementById("pay-modal-patient-stk").value = inv?.stk_ngan_hang || "";
     document.getElementById("pay-modal-hospital-stk").value = inv?.stk_benh_vien || "0041000888999 - Vietcombank (TTYT Phường Hải Châu)";
     document.getElementById("pay-modal-amount").textContent = amount.toLocaleString("vi-VN") + "đ";
     document.getElementById("pay-modal-transfer-content").textContent = transferNote;
+    const vnpContentEl = document.getElementById("pay-modal-vnpay-content");
+    if (vnpContentEl) vnpContentEl.textContent = transferNote;
     document.getElementById("vietqr-img-preview").src =
         `https://img.vietqr.io/image/VCB-0041000888999-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent("TTYT PHUONG HAI CHAU")}`;
+
+    const defaultVal = amount >= 5000 ? "VNPay" : "TienMat";
+    const radioEl = document.querySelector(`input[name="hospital_pay_method"][value="${defaultVal}"]`);
+    if (radioEl) radioEl.checked = true;
 
     toggleVietQrDisplay();
     document.getElementById("hospital-payment-modal").classList.remove("hidden");
@@ -2304,13 +2726,81 @@ function confirmCollectInvoice(maHoaDon) {
 async function submitConfirmHospitalPayment() {
     if (!pendingPaymentData) return;
     const user = getCurrentUser();
-    const method = document.querySelector('input[name="hospital_pay_method"]:checked')?.value || "ChuyenKhoan_VietQR";
-    const txCode = document.getElementById("pay-modal-tx-code").value.trim();
-    const stkBenhVien = document.getElementById("pay-modal-hospital-stk").value.trim();
-    const stkNganHangBn = document.getElementById("pay-modal-patient-stk").value.trim();
+    const method = document.querySelector('input[name="hospital_pay_method"]:checked')?.value || "VNPay";
+    const txCode = document.getElementById("pay-modal-tx-code")?.value.trim() || "";
+    const stkBenhVien = document.getElementById("pay-modal-hospital-stk")?.value.trim() || "";
+    const stkNganHangBn = document.getElementById("pay-modal-patient-stk")?.value.trim() || "";
+    const orderInfo = document.getElementById("pay-modal-vnpay-content")?.textContent.trim()
+        || document.getElementById("pay-modal-transfer-content")?.textContent.trim()
+        || "TTYT HC THANH TOAN";
 
     const paymentSnapshot = { ...pendingPaymentData };
+    const maKeToan = user ? (user.ma_nhan_vien || user.ma_nguoi_dung) : "NV26112004";
 
+    // LUỒNG 1: THANH TOÁN TRỰC TUYẾN QUA CỔNG VNPAY
+    if (method === "VNPay") {
+        if (Number(paymentSnapshot.amount || 0) <= 0) {
+            showAccountantNoticeModal(
+                "Hóa Đơn 0đ",
+                "Khoản viện phí này bệnh nhân phải trả là 0đ nên không cần thanh toán qua VNPay. Vui lòng chọn <b>Tiền mặt tại Quầy</b> để xác nhận xuất hóa đơn!",
+                true
+            );
+            return;
+        }
+        if (Number(paymentSnapshot.amount || 0) < 5000) {
+            showAccountantNoticeModal(
+                "Số Tiền Nhỏ Hơn Hạn Mức VNPay",
+                "Cổng thanh toán VNPay yêu cầu giá trị giao dịch tối thiểu <b>5.000đ</b>. Vui lòng chọn <b>Tiền mặt tại Quầy</b> cho khoản thu này!",
+                true
+            );
+            return;
+        }
+
+        const submitBtn = document.getElementById("btn-submit-hospital-payment");
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = `<span class="material-symbols-outlined animate-spin text-base">progress_activity</span><span>Đang kết nối cổng VNPay...</span>`;
+        }
+
+        try {
+            const res = await fetch(`${ACCOUNTANT_API_BASE}/vnpay-create-payment`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "Accept": "application/json" },
+                body: JSON.stringify({
+                    payment_type: paymentSnapshot.type === "CLS" ? "cls" : "invoice",
+                    ma_chi_dinh_cls: paymentSnapshot.ma_chi_dinh_cls || null,
+                    ma_hoa_don: paymentSnapshot.ma_hoa_don || null,
+                    ma_ho_so_kham: paymentSnapshot.ma_ho_so_kham || null,
+                    amount: paymentSnapshot.amount,
+                    ma_ke_toan: maKeToan,
+                    stk_benh_vien: stkBenhVien,
+                    stk_ngan_hang: stkNganHangBn,
+                    order_info: orderInfo,
+                    return_page_url: window.location.href.split("?")[0]
+                })
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== "success" || !data.payment_url) {
+                const errMsg = data.message || "Không thể tạo đường dẫn thanh toán VNPay!";
+                toggleVietQrDisplay();
+                setPayModalError(errMsg);
+                showAccountantNoticeModal(
+                    "Không Tạo Được Link VNPay",
+                    escapeAccHtml(errMsg),
+                    true
+                );
+                return;
+            }
+
+            window.location.href = data.payment_url;
+        } catch (e) {
+            showAccountantNoticeModal("Lỗi Kết Nối", "Không kết nối được tới Server Laravel (Cổng 8000)!", true);
+            toggleVietQrDisplay();
+        }
+        return;
+    }
+
+    // LUỒNG 2: XÁC NHẬN TRỰC TIẾP (VÍ VNEID / TIỀN MẶT TẠI QUẦY P104)
     try {
         const endpoint = paymentSnapshot.type === "CLS"
             ? `${ACCOUNTANT_API_BASE}/collect-cls`
@@ -2318,7 +2808,7 @@ async function submitConfirmHospitalPayment() {
 
         const payload = {
             ...paymentSnapshot,
-            ma_ke_toan: user ? (user.ma_nhan_vien || user.ma_nguoi_dung) : "NV26112004",
+            ma_ke_toan: maKeToan,
             phuong_thuc_thanh_toan: method,
             stk_benh_vien: stkBenhVien,
             stk_ngan_hang: stkNganHangBn,

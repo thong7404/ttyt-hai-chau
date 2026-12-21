@@ -864,3 +864,105 @@ BEGIN
 END$$
 
 DELIMITER ;
+
+-- =========================================================================
+-- PHẦN 7: BẢNG 25 - PHÂN QUYỀN KHOA & DANH MỤC THUỐC (KHOA_THUOC)
+-- =========================================================================
+CREATE TABLE KHOA_THUOC (
+    ma_khoa_thuoc VARCHAR(20) NOT NULL DEFAULT '' PRIMARY KEY,
+    ma_khoa VARCHAR(20) NOT NULL,
+    ma_thuoc VARCHAR(20) NOT NULL,
+    UNIQUE KEY uq_khoa_thuoc (ma_khoa, ma_thuoc),
+    CONSTRAINT fk_kthuoc_khoa  FOREIGN KEY (ma_khoa)  REFERENCES KHOA(ma_khoa) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_kthuoc_thuoc FOREIGN KEY (ma_thuoc) REFERENCES DANH_MUC_THUOC(ma_thuoc) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Dữ liệu phân quyền 25 loại thuốc (TH001 -> TH025) cho 12 chuyên khoa (119 bản ghi: KTH001 -> KTH119)
+INSERT INTO KHOA_THUOC (ma_khoa_thuoc, ma_khoa, ma_thuoc) VALUES
+-- KH001: Khoa Nội Tổng Quát (19 loại)
+('KTH001', 'KH001', 'TH001'), ('KTH002', 'KH001', 'TH002'), ('KTH003', 'KH001', 'TH003'),
+('KTH004', 'KH001', 'TH004'), ('KTH005', 'KH001', 'TH005'), ('KTH006', 'KH001', 'TH006'),
+('KTH007', 'KH001', 'TH007'), ('KTH008', 'KH001', 'TH008'), ('KTH009', 'KH001', 'TH012'),
+('KTH010', 'KH001', 'TH013'), ('KTH011', 'KH001', 'TH014'), ('KTH012', 'KH001', 'TH015'),
+('KTH013', 'KH001', 'TH016'), ('KTH014', 'KH001', 'TH017'), ('KTH015', 'KH001', 'TH018'),
+('KTH016', 'KH001', 'TH019'), ('KTH017', 'KH001', 'TH020'), ('KTH018', 'KH001', 'TH021'),
+('KTH019', 'KH001', 'TH022'),
+
+-- KH002: Khoa Tai - Mũi - Họng (11 loại)
+('KTH020', 'KH002', 'TH001'), ('KTH021', 'KH002', 'TH002'), ('KTH022', 'KH002', 'TH003'),
+('KTH023', 'KH002', 'TH006'), ('KTH024', 'KH002', 'TH007'), ('KTH025', 'KH002', 'TH008'),
+('KTH026', 'KH002', 'TH009'), ('KTH027', 'KH002', 'TH017'), ('KTH028', 'KH002', 'TH018'),
+('KTH029', 'KH002', 'TH019'), ('KTH030', 'KH002', 'TH022'),
+
+-- KH003: Khoa Cận Lâm Sàng (5 loại)
+('KTH031', 'KH003', 'TH002'), ('KTH032', 'KH003', 'TH003'), ('KTH033', 'KH003', 'TH018'),
+('KTH034', 'KH003', 'TH021'), ('KTH035', 'KH003', 'TH022'),
+
+-- KH004: Khoa Cơ - Xương - Khớp (8 loại)
+('KTH036', 'KH004', 'TH002'), ('KTH037', 'KH004', 'TH004'), ('KTH038', 'KH004', 'TH009'),
+('KTH039', 'KH004', 'TH010'), ('KTH040', 'KH004', 'TH011'), ('KTH041', 'KH004', 'TH015'),
+('KTH042', 'KH004', 'TH019'), ('KTH043', 'KH004', 'TH023'),
+
+-- KH005: Khoa Y Học Cổ Truyền & PHCN (6 loại)
+('KTH044', 'KH005', 'TH002'), ('KTH045', 'KH005', 'TH003'), ('KTH046', 'KH005', 'TH009'),
+('KTH047', 'KH005', 'TH010'), ('KTH048', 'KH005', 'TH011'), ('KTH049', 'KH005', 'TH023'),
+
+-- KH006: Khoa Ngoại Tổng Hợp (11 loại)
+('KTH050', 'KH006', 'TH001'), ('KTH051', 'KH006', 'TH002'), ('KTH052', 'KH006', 'TH004'),
+('KTH053', 'KH006', 'TH006'), ('KTH054', 'KH006', 'TH007'), ('KTH055', 'KH006', 'TH009'),
+('KTH056', 'KH006', 'TH010'), ('KTH057', 'KH006', 'TH011'), ('KTH058', 'KH006', 'TH015'),
+('KTH059', 'KH006', 'TH016'), ('KTH060', 'KH006', 'TH022'),
+
+-- KH007: Khoa Phụ Sản & KHHGĐ (8 loại)
+('KTH061', 'KH007', 'TH001'), ('KTH062', 'KH007', 'TH002'), ('KTH063', 'KH007', 'TH003'),
+('KTH064', 'KH007', 'TH007'), ('KTH065', 'KH007', 'TH021'), ('KTH066', 'KH007', 'TH022'),
+('KTH067', 'KH007', 'TH023'), ('KTH068', 'KH007', 'TH024'),
+
+-- KH008: Khoa Nhi (15 loại)
+('KTH069', 'KH008', 'TH001'), ('KTH070', 'KH008', 'TH002'), ('KTH071', 'KH008', 'TH003'),
+('KTH072', 'KH008', 'TH006'), ('KTH073', 'KH008', 'TH007'), ('KTH074', 'KH008', 'TH008'),
+('KTH075', 'KH008', 'TH016'), ('KTH076', 'KH008', 'TH017'), ('KTH077', 'KH008', 'TH018'),
+('KTH078', 'KH008', 'TH020'), ('KTH079', 'KH008', 'TH021'), ('KTH080', 'KH008', 'TH022'),
+('KTH081', 'KH008', 'TH023'), ('KTH082', 'KH008', 'TH024'), ('KTH083', 'KH008', 'TH025'),
+
+-- KH009: Khoa Răng - Hàm - Mặt (8 loại)
+('KTH084', 'KH009', 'TH001'), ('KTH085', 'KH009', 'TH002'), ('KTH086', 'KH009', 'TH003'),
+('KTH087', 'KH009', 'TH006'), ('KTH088', 'KH009', 'TH007'), ('KTH089', 'KH009', 'TH009'),
+('KTH090', 'KH009', 'TH019'), ('KTH091', 'KH009', 'TH022'),
+
+-- KH010: Khoa Mắt (6 loại)
+('KTH092', 'KH010', 'TH002'), ('KTH093', 'KH010', 'TH003'), ('KTH094', 'KH010', 'TH018'),
+('KTH095', 'KH010', 'TH019'), ('KTH096', 'KH010', 'TH022'), ('KTH097', 'KH010', 'TH025'),
+
+-- KH011: Khoa Da Liễu & Truyền Nhiễm (8 loại)
+('KTH098', 'KH011', 'TH002'), ('KTH099', 'KH011', 'TH003'), ('KTH100', 'KH011', 'TH007'),
+('KTH101', 'KH011', 'TH008'), ('KTH102', 'KH011', 'TH018'), ('KTH103', 'KH011', 'TH019'),
+('KTH104', 'KH011', 'TH021'), ('KTH105', 'KH011', 'TH022'),
+
+-- KH012: Khoa Cấp Cứu - Hồi Sức Tích Cực (14 loại)
+('KTH106', 'KH012', 'TH001'), ('KTH107', 'KH012', 'TH002'), ('KTH108', 'KH012', 'TH004'),
+('KTH109', 'KH012', 'TH005'), ('KTH110', 'KH012', 'TH006'), ('KTH111', 'KH012', 'TH007'),
+('KTH112', 'KH012', 'TH012'), ('KTH113', 'KH012', 'TH015'), ('KTH114', 'KH012', 'TH016'),
+('KTH115', 'KH012', 'TH018'), ('KTH116', 'KH012', 'TH019'), ('KTH117', 'KH012', 'TH020'),
+('KTH118', 'KH012', 'TH021'), ('KTH119', 'KH012', 'TH022');
+
+DELIMITER $$
+
+CREATE TRIGGER trg_auto_ma_khoa_thuoc
+BEFORE INSERT ON KHOA_THUOC
+FOR EACH ROW
+BEGIN
+    DECLARE v_max_seq INT DEFAULT 0;
+
+    IF NEW.ma_khoa_thuoc IS NULL OR TRIM(NEW.ma_khoa_thuoc) = '' THEN
+        SELECT IFNULL(MAX(CAST(SUBSTRING(ma_khoa_thuoc, 4) AS UNSIGNED)), 0)
+        INTO v_max_seq
+        FROM KHOA_THUOC
+        WHERE ma_khoa_thuoc LIKE 'KTH%';
+
+        SET NEW.ma_khoa_thuoc = CONCAT('KTH', LPAD(v_max_seq + 1, 3, '0'));
+    END IF;
+END$$
+
+DELIMITER ;
+

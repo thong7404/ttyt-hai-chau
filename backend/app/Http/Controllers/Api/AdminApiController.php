@@ -304,9 +304,13 @@ class AdminApiController extends Controller
                     'thoi_gian_tiep_nhan'    => $hs->thoi_gian_tiep_nhan ?? '',
                     'vneid'                  => $ndBn->vneid ?? ($bn->vneid ?? ($bn->so_cccd ?? null)),
                     'ten_benh_nhan'          => $ndBn->ho_ten ?? ($bn->ho_ten ?? 'Bệnh nhân'),
+                    'so_dien_thoai'          => $ndBn->so_dien_thoai ?? null,
+                    'ngay_sinh'              => $bn->ngay_sinh ?? null,
+                    'gioi_tinh'              => $bn->gioi_tinh ?? null,
                     'so_the_bhyt'            => $bn->so_the_bhyt ?? null,
                     'stk_ngan_hang'          => $bn->stk_ngan_hang ?? null,
                     'so_phong'               => $phongKham->so_phong ?? 'P102',
+                    'ma_khoa'                => $khoa->ma_khoa ?? null,
                     'ten_khoa'               => $khoa->ten_khoa ?? 'Khoa Khám Bệnh',
                     'ten_bac_si'             => $ndBs->ho_ten ?? null,
                     'ma_hoa_don'             => $hd->ma_hoa_don ?? null,
@@ -342,13 +346,135 @@ class AdminApiController extends Controller
     }
 
     /**
-     * 1B. THỐNG KÊ CHUYÊN SÂU THEO TUẦN / THÁNG / TOÀN BỘ
-     * (Doanh thu, Chuyên khoa nhiều bệnh nhân & nhiều lịch hẹn nhất, Top thuốc, Top CLS, Bác sĩ)
+     * 1A. XEM CHI TIẾT ĐẦY ĐỦ 1 HỒ SƠ BỆNH ÁN CHO ADMIN (SINH HIỆU, CLS + ẢNH, ĐƠN THUỐC, HÓA ĐƠN)
+     */
+    public function getRecordDetail(string $maHoSoKham)
+    {
+        try {
+            $maHs = trim($maHoSoKham);
+
+            $rec = DB::table('HO_SO_KHAM_BENH as hs')
+                ->join('BENH_NHAN as bn', 'hs.ma_benh_nhan', '=', 'bn.ma_benh_nhan')
+                ->leftJoin('NGUOI_DUNG as nd_bn', 'bn.ma_nguoi_dung', '=', 'nd_bn.ma_nguoi_dung')
+                ->leftJoin('NHAN_VIEN as nv_bs', 'hs.ma_nhan_vien', '=', 'nv_bs.ma_nhan_vien')
+                ->leftJoin('NGUOI_DUNG as nd_bs', 'nv_bs.ma_nguoi_dung', '=', 'nd_bs.ma_nguoi_dung')
+                ->leftJoin('KHOA as k', 'nv_bs.ma_khoa', '=', 'k.ma_khoa')
+                ->leftJoin('PHONG as p', function ($join) {
+                    $join->on('k.ma_khoa', '=', 'p.ma_khoa')->where('p.loai_phong', '=', 'PhongKhamBS');
+                })
+                ->leftJoin('CHI_SO_SINH_HIEU as sh', 'hs.ma_ho_so_kham', '=', 'sh.ma_ho_so_kham')
+                ->where('hs.ma_ho_so_kham', $maHs)
+                ->select(
+                    'hs.*',
+                    'p.so_phong',
+                    'p.ten_phong',
+                    'k.ma_khoa',
+                    'k.ten_khoa',
+                    'k.gia_kham',
+                    'nd_bs.ho_ten as ten_bac_si',
+                    'nd_bn.vneid',
+                    'nd_bn.ho_ten as ten_benh_nhan',
+                    'nd_bn.email as email_benh_nhan',
+                    'nd_bn.so_dien_thoai',
+                    'bn.ngay_sinh',
+                    'bn.gioi_tinh',
+                    'bn.dia_chi',
+                    'bn.so_the_bhyt',
+                    'bn.han_the_bhyt',
+                    'bn.noi_dang_ky_bhyt',
+                    'bn.tien_su_di_ung_benh_nen',
+                    'bn.stk_ngan_hang',
+                    'sh.ma_sinh_hieu',
+                    'sh.mach',
+                    'sh.nhiet_do',
+                    'sh.huyet_ap',
+                    'sh.nhip_tho',
+                    'sh.can_nang',
+                    'sh.chieu_cao',
+                    'sh.thoi_gian_do'
+                )
+                ->first();
+
+            if (!$rec) {
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => "Không tìm thấy hồ sơ bệnh án #{$maHs}!"
+                ], 404);
+            }
+
+            $clsOrders = DB::table('CHI_DINH_CAN_LAM_SANG as cd')
+                ->leftJoin('DANH_MUC_CAN_LAM_SANG as dm', 'cd.ma_dich_vu_cls', '=', 'dm.ma_dich_vu_cls')
+                ->leftJoin('PHONG as pcls', 'dm.ma_phong', '=', 'pcls.ma_phong')
+                ->where('cd.ma_ho_so_kham', $maHs)
+                ->orderBy('cd.ma_chi_dinh_cls', 'asc')
+                ->select('cd.*', 'dm.ten_dich_vu_cls', 'dm.don_gia_cls', 'pcls.so_phong as phong_cls')
+                ->get();
+
+            foreach ($clsOrders as $cls) {
+                $cls->images = DB::table('ANH_KET_QUA_CLS')
+                    ->where('ma_chi_dinh_cls', $cls->ma_chi_dinh_cls)
+                    ->get();
+            }
+
+            $donThuoc = DB::table('DON_THUOC as dt')
+                ->leftJoin('NHAN_VIEN as nv_ds', 'dt.ma_nhan_vien', '=', 'nv_ds.ma_nhan_vien')
+                ->leftJoin('NGUOI_DUNG as nd_ds', 'nv_ds.ma_nguoi_dung', '=', 'nd_ds.ma_nguoi_dung')
+                ->where('dt.ma_ho_so_kham', $maHs)
+                ->select('dt.*', 'nd_ds.ho_ten as ten_duoc_si')
+                ->first();
+
+            $prescriptionItems = [];
+            if ($donThuoc) {
+                $prescriptionItems = DB::table('CHI_TIET_DON_THUOC as ct')
+                    ->leftJoin('DANH_MUC_THUOC as t', 'ct.ma_thuoc', '=', 't.ma_thuoc')
+                    ->where('ct.ma_don_thuoc', $donThuoc->ma_don_thuoc)
+                    ->select('ct.*', 't.ten_thuoc', 't.hoat_chat', 't.don_vi_tinh', 't.don_gia_thuoc')
+                    ->get();
+            }
+
+            $invoices = DB::table('HOA_DON_VIEN_PHI as hd')
+                ->leftJoin('NHAN_VIEN as nv_kt', 'hd.ma_nhan_vien', '=', 'nv_kt.ma_nhan_vien')
+                ->leftJoin('NGUOI_DUNG as nd_kt', 'nv_kt.ma_nguoi_dung', '=', 'nd_kt.ma_nguoi_dung')
+                ->where('hd.ma_ho_so_kham', $maHs)
+                ->orderBy('hd.ma_hoa_don', 'asc')
+                ->select('hd.*', 'nd_kt.ho_ten as ten_ke_toan')
+                ->get();
+
+            foreach ($invoices as $inv) {
+                $inv->items = DB::table('CHI_TIET_HOA_DON')
+                    ->where('ma_hoa_don', $inv->ma_hoa_don)
+                    ->get();
+            }
+
+            $rec->cls_orders         = $clsOrders;
+            $rec->prescription       = $donThuoc;
+            $rec->prescription_items = $prescriptionItems;
+            $rec->invoices           = $invoices;
+
+            return response()->json([
+                'status' => 'success',
+                'record' => $rec
+            ], 200);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Lỗi tải chi tiết hồ sơ bệnh án: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * 1B. THỐNG KÊ CHUYÊN SÂU THEO TUẦN / THÁNG / NĂM / TOÀN BỘ
+     * Làm rõ toàn bộ số tiền bệnh viện kiếm được:
+     * - Thực thu từ bệnh nhân (VietQR / Tiền mặt / VNeID) + Quỹ BHYT chi trả (80%)
+     * - Cơ cấu nguồn thu theo nhóm dịch vụ (Phí khám lâm sàng, Cận lâm sàng, Thuốc xuất kho)
+     * - Khoản chưa thu (Hóa đơn chờ thu & Chỉ định CLS chưa nộp phí tách riêng)
+     * - Danh sách hóa đơn đã thu trong kỳ để đối chiếu và xuất báo cáo Excel/PDF
      */
     public function getStatistics(Request $request)
     {
         try {
-            $period = trim((string) $request->query('period', 'month')); // 'week' | 'month' | 'all'
+            $period = trim((string) $request->query('period', 'month')); // 'week' | 'month' | 'year' | 'all'
             $refDateStr = trim((string) $request->query('ref_date', ''));
             $tz = 'Asia/Ho_Chi_Minh';
 
@@ -370,6 +496,10 @@ class AdminApiController extends Controller
                 $startDate  = $refDate->copy()->startOfMonth()->format('Y-m-d');
                 $endDate    = $refDate->copy()->endOfMonth()->format('Y-m-d');
                 $rangeLabel = 'Tháng ' . $refDate->format('m/Y') . ' (' . Carbon::parse($startDate)->format('d/m') . ' — ' . Carbon::parse($endDate)->format('d/m/Y') . ')';
+            } elseif ($period === 'year') {
+                $startDate  = $refDate->copy()->startOfYear()->format('Y-m-d');
+                $endDate    = $refDate->copy()->endOfYear()->format('Y-m-d');
+                $rangeLabel = 'Năm ' . $refDate->format('Y') . ' (01/01 — 31/12/' . $refDate->format('Y') . ')';
             } else {
                 $period = 'all';
             }
@@ -381,21 +511,23 @@ class AdminApiController extends Controller
                 return $d >= $startDate && $d <= $endDate;
             };
 
-            $khoaList  = $this->safeGetTable('KHOA')->keyBy('ma_khoa');
-            $phongList = $this->safeGetTable('PHONG')->keyBy('ma_phong');
-            $nvList    = $this->safeGetTable('NHAN_VIEN')->keyBy('ma_nhan_vien');
-            $ndList    = $this->safeGetTable('NGUOI_DUNG')->keyBy('ma_nguoi_dung');
-            $llvList   = $this->safeGetTable('LICH_LAM_VIEC')->keyBy('ma_lich_lam');
-            $hsAll     = $this->safeGetTable('HO_SO_KHAM_BENH');
-            $hsById    = $hsAll->keyBy('ma_ho_so_kham');
-            $lhAll     = $this->safeGetTable('LICH_HEN_KHAM');
-            $hdAll     = $this->safeGetTable('HOA_DON_VIEN_PHI');
-            $dtAll     = $this->safeGetTable('DON_THUOC')->keyBy('ma_don_thuoc');
-            $ctdtAll   = $this->safeGetTable('CHI_TIET_DON_THUOC');
-            $thuocById = $this->safeGetTable('DANH_MUC_THUOC')->keyBy('ma_thuoc');
-            $cdClsAll  = $this->safeGetTable('CHI_DINH_CAN_LAM_SANG');
-            $dmClsById = $this->safeGetTable('DANH_MUC_CAN_LAM_SANG')->keyBy('ma_dich_vu_cls');
-            $aiChatAll = $this->safeGetTable('PHIEN_TRO_CHUYEN_AI');
+            $khoaList   = $this->safeGetTable('KHOA')->keyBy('ma_khoa');
+            $phongList  = $this->safeGetTable('PHONG')->keyBy('ma_phong');
+            $nvList     = $this->safeGetTable('NHAN_VIEN')->keyBy('ma_nhan_vien');
+            $ndList     = $this->safeGetTable('NGUOI_DUNG')->keyBy('ma_nguoi_dung');
+            $bnList     = $this->safeGetTable('BENH_NHAN')->keyBy('ma_benh_nhan');
+            $llvList    = $this->safeGetTable('LICH_LAM_VIEC')->keyBy('ma_lich_lam');
+            $hsAll      = $this->safeGetTable('HO_SO_KHAM_BENH');
+            $hsById     = $hsAll->keyBy('ma_ho_so_kham');
+            $lhAll      = $this->safeGetTable('LICH_HEN_KHAM');
+            $hdAll      = $this->safeGetTable('HOA_DON_VIEN_PHI');
+            $cthdByHdId = $this->safeGetTable('CHI_TIET_HOA_DON')->groupBy('ma_hoa_don');
+            $dtAll      = $this->safeGetTable('DON_THUOC')->keyBy('ma_don_thuoc');
+            $ctdtAll    = $this->safeGetTable('CHI_TIET_DON_THUOC');
+            $thuocById  = $this->safeGetTable('DANH_MUC_THUOC')->keyBy('ma_thuoc');
+            $cdClsAll   = $this->safeGetTable('CHI_DINH_CAN_LAM_SANG');
+            $dmClsById  = $this->safeGetTable('DANH_MUC_CAN_LAM_SANG')->keyBy('ma_dich_vu_cls');
+            $aiChatAll  = $this->safeGetTable('PHIEN_TRO_CHUYEN_AI');
 
             $deptStats = [];
             foreach ($khoaList as $maKhoa => $k) {
@@ -409,6 +541,8 @@ class AdminApiController extends Controller
                     'lich_hen_tiep'  => 0,
                     'lich_hen_huy'   => 0,
                     'doanh_thu'      => 0.0,
+                    'doanh_thu_bhyt' => 0.0,
+                    'doanh_thu_bn'   => 0.0,
                 ];
             }
 
@@ -428,13 +562,30 @@ class AdminApiController extends Controller
                         ? $dayNames[(int) $cursor->dayOfWeek] . ' (' . $cursor->format('d/m') . ')'
                         : $cursor->format('d/m');
                     $timelineBuckets[$ymd] = [
-                        'key'       => $ymd,
-                        'label'     => $lbl,
-                        'doanh_thu' => 0.0,
-                        'luot_kham' => 0,
-                        'lich_hen'  => 0,
+                        'key'            => $ymd,
+                        'label'          => $lbl,
+                        'doanh_thu'      => 0.0,
+                        'doanh_thu_bhyt' => 0.0,
+                        'doanh_thu_bn'   => 0.0,
+                        'luot_kham'      => 0,
+                        'lich_hen'       => 0,
                     ];
                     $cursor->addDay();
+                }
+            } elseif ($period === 'year') {
+                $yearNum = $refDate->format('Y');
+                for ($m = 1; $m <= 12; $m++) {
+                    $mm = str_pad((string) $m, 2, '0', STR_PAD_LEFT);
+                    $ymKey = "{$yearNum}-{$mm}";
+                    $timelineBuckets[$ymKey] = [
+                        'key'            => $ymKey,
+                        'label'          => "Tháng {$mm}",
+                        'doanh_thu'      => 0.0,
+                        'doanh_thu_bhyt' => 0.0,
+                        'doanh_thu_bn'   => 0.0,
+                        'luot_kham'      => 0,
+                        'lich_hen'       => 0,
+                    ];
                 }
             }
 
@@ -444,11 +595,13 @@ class AdminApiController extends Controller
                 if (!isset($timelineBuckets[$ym])) {
                     $parts = explode('-', $ym);
                     $timelineBuckets[$ym] = [
-                        'key'       => $ym,
-                        'label'     => 'Tháng ' . ($parts[1] ?? '') . '/' . ($parts[0] ?? ''),
-                        'doanh_thu' => 0.0,
-                        'luot_kham' => 0,
-                        'lich_hen'  => 0,
+                        'key'            => $ym,
+                        'label'          => 'Tháng ' . ($parts[1] ?? '') . '/' . ($parts[0] ?? ''),
+                        'doanh_thu'      => 0.0,
+                        'doanh_thu_bhyt' => 0.0,
+                        'doanh_thu_bn'   => 0.0,
+                        'luot_kham'      => 0,
+                        'lich_hen'       => 0,
                     ];
                 }
                 return $ym;
@@ -468,7 +621,9 @@ class AdminApiController extends Controller
                 }
 
                 $ymd = substr((string) $recDate, 0, 10);
-                $bucketKey = $period === 'all' ? $ensureAllBucket($ymd) : $ymd;
+                $bucketKey = $period === 'all'
+                    ? $ensureAllBucket($ymd)
+                    : ($period === 'year' ? substr($ymd, 0, 7) : $ymd);
                 if ($bucketKey && isset($timelineBuckets[$bucketKey])) {
                     $timelineBuckets[$bucketKey]['luot_kham']++;
                 }
@@ -523,7 +678,9 @@ class AdminApiController extends Controller
                 else $lhChoTiepNhan++;
 
                 $ymd = substr((string) $lhDate, 0, 10);
-                $bucketKey = $period === 'all' ? $ensureAllBucket($ymd) : $ymd;
+                $bucketKey = $period === 'all'
+                    ? $ensureAllBucket($ymd)
+                    : ($period === 'year' ? substr($ymd, 0, 7) : $ymd);
                 if ($bucketKey && isset($timelineBuckets[$bucketKey])) {
                     $timelineBuckets[$bucketKey]['lich_hen']++;
                 }
@@ -546,21 +703,44 @@ class AdminApiController extends Controller
                 }
             }
 
-            // 3. Doanh thu viện phí (Đã thu, Chưa thu, BHYT, BN trả, Đợt 1/2, Phương thức)
+            // 3. Số tiền bệnh viện kiếm được (Đã thu) & Khoản chưa thu chi tiết
             $doanhThuDaThu = 0.0;
             $doanhThuChuaThu = 0.0;
+            $chuaThuBhyt = 0.0;
+            $chuaThuBenhNhan = 0.0;
             $doanhThuBhyt = 0.0;
             $doanhThuBenhNhan = 0.0;
             $doanhThuDot1Cls = 0.0;
             $doanhThuDot2KhamThuoc = 0.0;
+            $soHdDot1 = 0;
+            $soHdDot2 = 0;
             $soHoaDonDaThu = 0;
             $soHoaDonChuaThu = 0;
+            $unpaidDot1HsSet = [];
+
             $revenueByMethod = [
                 'ChuyenKhoan_VietQR' => 0.0,
                 'TienMat'            => 0.0,
                 'ViDienTu_VNeID'     => 0.0,
                 'Khac'               => 0.0,
             ];
+
+            $revenueByMethodDetail = [
+                'ChuyenKhoan_VietQR' => ['count' => 0, 'tong_goc' => 0.0, 'bhyt_tra' => 0.0, 'bn_tra' => 0.0],
+                'TienMat'            => ['count' => 0, 'tong_goc' => 0.0, 'bhyt_tra' => 0.0, 'bn_tra' => 0.0],
+                'ViDienTu_VNeID'     => ['count' => 0, 'tong_goc' => 0.0, 'bhyt_tra' => 0.0, 'bn_tra' => 0.0],
+                'Khac'               => ['count' => 0, 'tong_goc' => 0.0, 'bhyt_tra' => 0.0, 'bn_tra' => 0.0],
+            ];
+
+            // Phân tách số tiền kiếm được theo 3 nhóm dịch vụ chính (luôn cộng lại bằng đúng $doanhThuDaThu)
+            $revenueByService = [
+                'kham_lam_sang'  => 0.0,
+                'can_lam_sang'   => 0.0,
+                'thuoc_xuat_kho' => 0.0,
+                'khac'           => 0.0,
+            ];
+
+            $paidInvoicesDetail = [];
 
             foreach ($hdAll as $hd) {
                 $hs = !empty($hd->ma_ho_so_kham) ? $hsById->get($hd->ma_ho_so_kham) : null;
@@ -573,6 +753,7 @@ class AdminApiController extends Controller
                 $stThu    = (string) ($hd->trang_thai_thu ?? 'ChuaThu');
                 $loaiHd   = (string) ($hd->loai_hoa_don ?? '');
                 $pttt     = (string) ($hd->phuong_thuc_thanh_toan ?? 'Khac');
+                $methodKey = isset($revenueByMethodDetail[$pttt]) ? $pttt : 'Khac';
 
                 if ($stThu === 'DaThu' || $stThu === 'DaThanhToan') {
                     $soHoaDonDaThu++;
@@ -580,36 +761,139 @@ class AdminApiController extends Controller
                     $doanhThuBhyt     += $bhytTra;
                     $doanhThuBenhNhan += $bnTra;
 
-                    if (str_starts_with($loaiHd, 'Dot1')) {
+                    $isDot1 = str_starts_with($loaiHd, 'Dot1');
+                    if ($isDot1) {
+                        $soHdDot1++;
                         $doanhThuDot1Cls += $tongGoc;
                     } else {
+                        $soHdDot2++;
                         $doanhThuDot2KhamThuoc += $tongGoc;
                     }
 
-                    if (isset($revenueByMethod[$pttt])) {
-                        $revenueByMethod[$pttt] += $tongGoc;
+                    $revenueByMethod[$methodKey] += $bnTra;
+                    $revenueByMethodDetail[$methodKey]['count']++;
+                    $revenueByMethodDetail[$methodKey]['tong_goc'] += $tongGoc;
+                    $revenueByMethodDetail[$methodKey]['bhyt_tra'] += $bhytTra;
+                    $revenueByMethodDetail[$methodKey]['bn_tra']   += $bnTra;
+
+                    // Phân bổ chi tiết nhóm nguồn thu từ CHI_TIET_HOA_DON
+                    $nvHs   = ($hs && !empty($hs->ma_nhan_vien)) ? $nvList->get($hs->ma_nhan_vien) : null;
+                    $maKhoa = $nvHs->ma_khoa ?? null;
+                    $khoaObj = $maKhoa ? $khoaList->get($maKhoa) : null;
+
+                    $items = $cthdByHdId->get($hd->ma_hoa_don, collect([]));
+                    if ($items->isNotEmpty()) {
+                        $sumItems = 0.0;
+                        foreach ($items as $it) {
+                            $amt = (float) ($it->thanh_tien ?? ((float) ($it->so_luong ?? 1) * (float) ($it->don_gia ?? 0)));
+                            if ($amt <= 0) continue;
+                            $sumItems += $amt;
+
+                            $loaiHm = mb_strtolower((string) ($it->loai_hang_muc ?? ''), 'UTF-8');
+                            $tenHm  = mb_strtolower((string) ($it->ten_hang_muc ?? ''), 'UTF-8');
+
+                            if (
+                                str_contains($loaiHm, 'cls')
+                                || str_contains($loaiHm, 'canlamsang')
+                                || str_contains($tenHm, 'x-quang')
+                                || str_contains($tenHm, 'siêu âm')
+                                || str_contains($tenHm, 'xét nghiệm')
+                                || str_contains($tenHm, 'cộng hưởng từ')
+                                || str_contains($tenHm, 'mri')
+                                || str_contains($tenHm, 'ct ')
+                                || str_contains($tenHm, 'nội soi')
+                                || str_contains($tenHm, 'điện tâm đồ')
+                            ) {
+                                $revenueByService['can_lam_sang'] += $amt;
+                            } elseif (
+                                str_contains($loaiHm, 'thuoc')
+                                || str_contains($loaiHm, 'duoc')
+                                || str_contains($tenHm, 'thuốc')
+                            ) {
+                                $revenueByService['thuoc_xuat_kho'] += $amt;
+                            } elseif (
+                                str_contains($loaiHm, 'kham')
+                                || str_contains($tenHm, 'khám')
+                            ) {
+                                $revenueByService['kham_lam_sang'] += $amt;
+                            } else {
+                                if ($isDot1) {
+                                    $revenueByService['can_lam_sang'] += $amt;
+                                } else {
+                                    $revenueByService['khac'] += $amt;
+                                }
+                            }
+                        }
+
+                        $diff = $tongGoc - $sumItems;
+                        if (abs($diff) > 1) {
+                            if ($isDot1) {
+                                $revenueByService['can_lam_sang'] += $diff;
+                            } else {
+                                $revenueByService['kham_lam_sang'] += $diff;
+                            }
+                        }
                     } else {
-                        $revenueByMethod['Khac'] += $tongGoc;
+                        if ($isDot1) {
+                            $revenueByService['can_lam_sang'] += $tongGoc;
+                        } else {
+                            $giaKhamKhoa = (float) ($khoaObj->gia_kham ?? 0);
+                            if ($giaKhamKhoa > 0 && $tongGoc > $giaKhamKhoa) {
+                                $revenueByService['kham_lam_sang']  += $giaKhamKhoa;
+                                $revenueByService['thuoc_xuat_kho'] += ($tongGoc - $giaKhamKhoa);
+                            } else {
+                                $revenueByService['kham_lam_sang'] += $tongGoc;
+                            }
+                        }
                     }
 
                     $ymd = substr((string) $hdDate, 0, 10);
-                    $bucketKey = $period === 'all' ? $ensureAllBucket($ymd) : $ymd;
+                    $bucketKey = $period === 'all'
+                        ? $ensureAllBucket($ymd)
+                        : ($period === 'year' ? substr($ymd, 0, 7) : $ymd);
                     if ($bucketKey && isset($timelineBuckets[$bucketKey])) {
-                        $timelineBuckets[$bucketKey]['doanh_thu'] += $tongGoc;
+                        $timelineBuckets[$bucketKey]['doanh_thu']      += $tongGoc;
+                        $timelineBuckets[$bucketKey]['doanh_thu_bhyt'] += $bhytTra;
+                        $timelineBuckets[$bucketKey]['doanh_thu_bn']   += $bnTra;
                     }
 
-                    if ($hs && !empty($hs->ma_nhan_vien)) {
-                        $nv = $nvList->get($hs->ma_nhan_vien);
-                        $maKhoa = $nv->ma_khoa ?? null;
-                        if ($maKhoa && isset($deptStats[$maKhoa])) {
-                            $deptStats[$maKhoa]['doanh_thu'] += $tongGoc;
-                        }
+                    if ($maKhoa && isset($deptStats[$maKhoa])) {
+                        $deptStats[$maKhoa]['doanh_thu']      += $tongGoc;
+                        $deptStats[$maKhoa]['doanh_thu_bhyt'] += $bhytTra;
+                        $deptStats[$maKhoa]['doanh_thu_bn']   += $bnTra;
                     }
+
+                    $bnObj = ($hs && !empty($hs->ma_benh_nhan)) ? $bnList->get($hs->ma_benh_nhan) : null;
+                    $ndBn  = ($bnObj && !empty($bnObj->ma_nguoi_dung)) ? $ndList->get($bnObj->ma_nguoi_dung) : null;
+
+                    $paidInvoicesDetail[] = [
+                        'ma_hoa_don'             => $hd->ma_hoa_don,
+                        'ma_ho_so_kham'          => $hd->ma_ho_so_kham ?? '-',
+                        'ten_benh_nhan'          => $ndBn->ho_ten ?? ($bnObj->ho_ten ?? 'Bệnh nhân'),
+                        'so_the_bhyt'            => $bnObj->so_the_bhyt ?? '',
+                        'ten_khoa'               => $khoaObj->ten_khoa ?? 'Khoa Khám Bệnh',
+                        'loai_hoa_don'           => $loaiHd,
+                        'phuong_thuc_thanh_toan' => $pttt,
+                        'tong_tien_goc'          => $tongGoc,
+                        'tien_bhyt_chi_tra'      => $bhytTra,
+                        'tien_benh_nhan_tra'     => $bnTra,
+                        'thoi_gian_thu'          => $hd->thoi_gian_thu ?? $hdDate,
+                    ];
                 } else {
                     $soHoaDonChuaThu++;
                     $doanhThuChuaThu += $tongGoc;
+                    $chuaThuBhyt     += $bhytTra;
+                    $chuaThuBenhNhan += $bnTra;
+                    if (str_starts_with($loaiHd, 'Dot1') && !empty($hd->ma_ho_so_kham)) {
+                        $unpaidDot1HsSet[(string) $hd->ma_ho_so_kham] = true;
+                    }
                 }
             }
+
+            // Sắp xếp danh sách hóa đơn đã thu theo thời gian thu mới nhất -> cũ nhất
+            usort($paidInvoicesDetail, function ($a, $b) {
+                return strcmp((string) ($b['thoi_gian_thu'] ?? ''), (string) ($a['thoi_gian_thu'] ?? ''));
+            });
 
             // 4. Thuốc được sử dụng nhiều nhất
             $medStats = [];
@@ -629,10 +913,13 @@ class AdminApiController extends Controller
                 $qty = (int) ($ct->so_luong ?? 0);
                 $price = (float) ($ct->don_gia_luc_ke ?? 0);
                 $thuocInfo = $thuocById->get($maThuoc);
-                if ($price <= 0 && $thuocInfo) {
+                $isBuyOutside = ($ct->don_gia_luc_ke !== null && (float) $ct->don_gia_luc_ke <= 0)
+                    || str_contains(mb_strtolower((string) ($ct->lieu_dung_huong_dan ?? ''), 'UTF-8'), 'mua ngoài');
+
+                if (!$isBuyOutside && $price <= 0 && $thuocInfo) {
                     $price = (float) ($thuocInfo->don_gia_thuoc ?? 0);
                 }
-                $lineTotal = $qty * $price;
+                $lineTotal = $isBuyOutside ? 0 : ($qty * $price);
 
                 $tongDonThuocSet[(string) $ct->ma_don_thuoc] = true;
                 $tongSoLuongThuoc += $qty;
@@ -655,9 +942,13 @@ class AdminApiController extends Controller
                 $medStats[$maThuoc]['tong_gia_tri']  += $lineTotal;
             }
 
-            // 5. Dịch vụ Cận lâm sàng được chỉ định nhiều nhất
+            // 5. Dịch vụ Cận lâm sàng được chỉ định nhiều nhất + tính khoản CLS chưa nộp phí (chưa lên hóa đơn)
             $clsStats = [];
             $tongLuotCls = 0;
+            $soClsChuaNop = 0;
+            $clsChuaNopTong = 0.0;
+            $clsChuaNopBhyt = 0.0;
+            $clsChuaNopBn   = 0.0;
 
             foreach ($cdClsAll as $cd) {
                 $hs = !empty($cd->ma_ho_so_kham) ? $hsById->get($cd->ma_ho_so_kham) : null;
@@ -671,6 +962,21 @@ class AdminApiController extends Controller
                 $dm = $dmClsById->get($maDv);
                 $price = (float) ($dm->don_gia_cls ?? 0);
 
+                if (
+                    ($cd->trang_thai_nop_tien ?? '') === 'ChuaNop'
+                    && empty($unpaidDot1HsSet[(string) ($cd->ma_ho_so_kham ?? '')])
+                ) {
+                    $bnObj = ($hs && !empty($hs->ma_benh_nhan)) ? $bnList->get($hs->ma_benh_nhan) : null;
+                    $hasBhyt = !empty($bnObj->so_the_bhyt);
+                    $bhytEst = $hasBhyt ? round($price * 0.8) : 0.0;
+                    $bnEst   = $price - $bhytEst;
+
+                    $soClsChuaNop++;
+                    $clsChuaNopTong += $price;
+                    $clsChuaNopBhyt += $bhytEst;
+                    $clsChuaNopBn   += $bnEst;
+                }
+
                 if (!isset($clsStats[$maDv])) {
                     $clsStats[$maDv] = [
                         'ma_dich_vu_cls'  => $maDv,
@@ -683,6 +989,13 @@ class AdminApiController extends Controller
                 $clsStats[$maDv]['so_luot']++;
                 $clsStats[$maDv]['tong_gia_tri'] += $price;
             }
+
+            $tongChuaThuGoc  = $doanhThuChuaThu + $clsChuaNopTong;
+            $tongChuaThuBhyt = $chuaThuBhyt + $clsChuaNopBhyt;
+            $tongChuaThuBn   = $chuaThuBenhNhan + $clsChuaNopBn;
+            $tongPhatSinh    = $doanhThuDaThu + $tongChuaThuGoc;
+            $tyLeThuHoi      = $tongPhatSinh > 0 ? round(($doanhThuDaThu / $tongPhatSinh) * 100, 1) : 100.0;
+            $doanhThuBinhQuanHd = $soHoaDonDaThu > 0 ? round($doanhThuDaThu / $soHoaDonDaThu) : 0;
 
             // 6. Phiên tư vấn AI trong kỳ
             $tongPhienAi = 0;
@@ -741,13 +1054,23 @@ class AdminApiController extends Controller
                 ],
                 'kpi' => [
                     'tong_doanh_thu_da_thu'     => $doanhThuDaThu,
-                    'doanh_thu_chua_thu'        => $doanhThuChuaThu,
+                    'doanh_thu_chua_thu'        => $tongChuaThuGoc,
+                    'doanh_thu_chua_thu_hd'     => $doanhThuChuaThu,
+                    'doanh_thu_chua_thu_cls'    => $clsChuaNopTong,
+                    'chua_thu_bhyt'             => $tongChuaThuBhyt,
+                    'chua_thu_benh_nhan'        => $tongChuaThuBn,
+                    'tong_phat_sinh'            => $tongPhatSinh,
+                    'ty_le_thu_hoi'             => $tyLeThuHoi,
+                    'doanh_thu_binh_quan_hd'    => $doanhThuBinhQuanHd,
                     'doanh_thu_bhyt'            => $doanhThuBhyt,
                     'doanh_thu_benh_nhan'       => $doanhThuBenhNhan,
                     'doanh_thu_dot1_cls'        => $doanhThuDot1Cls,
                     'doanh_thu_dot2_kham_thuoc' => $doanhThuDot2KhamThuoc,
+                    'so_hd_dot1'                => $soHdDot1,
+                    'so_hd_dot2'                => $soHdDot2,
                     'so_hoa_don_da_thu'         => $soHoaDonDaThu,
                     'so_hoa_don_chua_thu'       => $soHoaDonChuaThu,
+                    'so_cls_chua_nop'           => $soClsChuaNop,
                     'tong_luot_kham'            => $tongLuotKham,
                     'so_benh_nhan_duy_nhat'     => count($uniquePatientsInPeriod),
                     'so_ca_hoan_tat'            => $soCaHoanTat,
@@ -762,6 +1085,9 @@ class AdminApiController extends Controller
                     'tong_phien_ai'             => $tongPhienAi,
                 ],
                 'revenue_by_method'        => $revenueByMethod,
+                'revenue_by_method_detail' => $revenueByMethodDetail,
+                'revenue_by_service'       => $revenueByService,
+                'paid_invoices'            => $paidInvoicesDetail,
                 'timeline'                 => array_values($timelineBuckets),
                 'top_departments_patients' => $topDeptsByPatients,
                 'top_departments_bookings' => $topDeptsByBookings,
@@ -1130,7 +1456,6 @@ class AdminApiController extends Controller
             return response()->json(['status' => 'success', 'action' => 'updated_room', 'ma_lich_lam' => $existing->ma_lich_lam]);
         }
 
-        // Kiểm tra quy tắc nghỉ bù ra trực & không chồng ca ngày/đêm trước khi thêm mới
         $prevDay = Carbon::parse($ngayLamViec)->subDay()->format('Y-m-d');
         $nextDay = Carbon::parse($ngayLamViec)->addDay()->format('Y-m-d');
 
@@ -1269,7 +1594,6 @@ class AdminApiController extends Controller
                         } elseif ($pattern === 'NIGHT_357' && in_array($dayIdx, [1, 3, 5], true)) {
                             $shiftsForDay = ['Dem'];
                         } elseif ($pattern === 'FULL_ROTATION') {
-                            // 1 ca Đêm + 1 ngày nghỉ bù ngay hôm sau + 1 ngày nghỉ tuần + 4 ngày Hành chính
                             if ($dayIdx === $nightDay) {
                                 $shiftsForDay = ['Dem'];
                             } elseif ($dayIdx === $restAfterNightDay || $dayIdx === $weeklyOffDay) {
@@ -1330,7 +1654,6 @@ class AdminApiController extends Controller
                 ->select('nv.*', 'nd.vai_tro')
                 ->get();
 
-            // Kiểm tra nhân sự đã trực Đêm Chủ Nhật tuần trước -> bắt buộc nghỉ bù Thứ Hai tuần này
             $prevSunday = Carbon::parse($weekDates[0])->subDay()->format('Y-m-d');
             $workedNightPrevSunday = DB::table('LICH_LAM_VIEC')
                 ->where('ngay_lam_viec', $prevSunday)
@@ -1341,7 +1664,6 @@ class AdminApiController extends Controller
 
             DB::table('LICH_LAM_VIEC')->whereIn('ngay_lam_viec', $weekDates)->delete();
 
-            // Chia nhân sự thành 6 nhóm chức danh độc lập (tách riêng Tiếp nhận & Đo sinh hiệu)
             $groups = [
                 'BacSi'     => [],
                 'TiepDon'   => [],
@@ -1364,7 +1686,6 @@ class AdminApiController extends Controller
                 $totalMembers = count($members);
                 if ($totalMembers === 0) continue;
 
-                // Định mức trực Đêm mỗi ngày theo quy mô nhóm để luôn đủ người xoay tua nghỉ bù
                 if ($groupName === 'BacSi') {
                     $nightQuota = min(4, max(1, intdiv($totalMembers, 5)));
                 } elseif (in_array($groupName, ['TiepDon', 'DieuDuong', 'KTV'], true)) {
@@ -1373,7 +1694,7 @@ class AdminApiController extends Controller
                     $nightQuota = ($totalMembers >= 3) ? 1 : 0;
                 }
 
-                $dayState = [];   // 'FREE' | 'NIGHT' | 'REST_AFTER_NIGHT' | 'DAY'
+                $dayState = [];
                 $nightCount = [];
                 $workDays = [];
                 $memberOrder = [];
@@ -1389,7 +1710,6 @@ class AdminApiController extends Controller
                     }
                 }
 
-                // PHA 1: XẾP CA ĐÊM TRƯỚC (MỖI CA ĐÊM KHÓA LUÔN NGÀY HÔM SAU NGHỈ BÙ RA TRỰC)
                 for ($dayIdx = 0; $dayIdx < 7; $dayIdx++) {
                     if ($nightQuota <= 0) break;
 
@@ -1435,7 +1755,6 @@ class AdminApiController extends Controller
                     }
                 }
 
-                // PHA 2: XẾP CA BAN NGÀY (SÁNG + CHIỀU HÀNH CHÍNH) CHỈ CHO NGƯỜI ĐANG 'FREE'
                 for ($dayIdx = 0; $dayIdx < 7; $dayIdx++) {
                     $freeMembers = [];
                     foreach ($members as $nv) {
@@ -1509,7 +1828,7 @@ class AdminApiController extends Controller
 
             return response()->json([
                 'status'  => 'success',
-                'message' => 'Đã tự động xếp lịch chuẩn y tế cho ' . count($allNv) . ' nhân sự thuộc 6 nhóm chuyên trách (' . count($insertRows) . ' ca trực). Đảm bảo 100% nghỉ bù sau ca Đêm và không chồng ca ngày/đêm!'
+                'message' => 'Đã tự động xếp lịch chuẩn y tế cho ' . count($allNv) . ' nhân sự thuộc 6 nhóm chuyên trách (' . count($insertRows) . ' ca trực). Đảm bảo nghỉ bù sau ca Đêm và không chồng ca ngày/đêm!'
             ]);
         } catch (\Throwable $e) {
             DB::statement("SET FOREIGN_KEY_CHECKS = 1");

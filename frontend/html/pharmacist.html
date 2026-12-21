@@ -273,11 +273,18 @@
                         <h3 class="font-heading font-bold text-base text-teal-950">Bảng Danh Sách Đơn Thuốc Ngoại Trú BHYT</h3>
                         <p class="text-xs text-slate-500">Tra cứu theo tên bệnh nhân, mã đơn thuốc, lọc theo trạng thái cấp phát, ngày kê đơn và sắp xếp thứ tự</p>
                     </div>
-                    <button type="button" onclick="clearPharmacistQueueFilters()"
-                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
-                        <span>Đặt lại bộ lọc</span>
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="setPharmacistQueueToday()"
+                                class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                            <span class="material-symbols-outlined text-sm">today</span>
+                            <span>Hôm nay</span>
+                        </button>
+                        <button type="button" onclick="clearPharmacistQueueFilters()"
+                                class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                            <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                            <span>Tất cả ngày</span>
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Thanh công cụ Bộ lọc: Tìm kiếm + Trạng thái + Ngày kê đơn + Sắp xếp -->

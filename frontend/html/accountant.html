@@ -182,11 +182,18 @@
                 <div>
                     <h3 class="font-heading text-base font-extrabold text-teal-950">Bảng Danh Sách Thu Phí Dịch Vụ Cận Lâm Sàng (Đợt 1)</h3>
                 </div>
-                <button type="button" onclick="clearAccClsFilters()"
-                        class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                    <span class="material-symbols-outlined text-sm">filter_alt_off</span>
-                    <span>Đặt lại bộ lọc</span>
-                </button>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="setAccClsToday()"
+                            class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                        <span class="material-symbols-outlined text-sm">today</span>
+                        <span>Hôm nay</span>
+                    </button>
+                    <button type="button" onclick="clearAccClsFilters()"
+                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                        <span>Tất cả ngày</span>
+                    </button>
+                </div>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
@@ -250,11 +257,18 @@
                     <div>
                         <h3 class="font-heading text-base font-extrabold text-teal-950">Thu Viện Phí Khám Lâm Sàng & Đơn Thuốc Ngoại Trú (Đợt 2)</h3>
                     </div>
-                    <button type="button" onclick="clearAccExamFilters()"
-                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
-                        <span>Đặt lại bộ lọc</span>
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="setAccExamToday()"
+                                class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                            <span class="material-symbols-outlined text-sm">today</span>
+                            <span>Hôm nay</span>
+                        </button>
+                        <button type="button" onclick="clearAccExamFilters()"
+                                class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                            <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                            <span>Tất cả ngày</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
@@ -328,7 +342,7 @@
                     <div>
                         <span class="text-[11px] font-bold text-slate-500 uppercase">Thực Thu Bệnh Nhân Đồng Chi Trả</span>
                         <div id="acc-stat-patient-paid" class="font-heading text-2xl font-extrabold text-emerald-700 mt-1">0đ</div>
-                        <span class="text-[11px] text-slate-500 font-semibold">Tổng tiền mặt / VietQR đã thu</span>
+                        <span class="text-[11px] text-slate-500 font-semibold">Tổng tiền mặt / VNPay / VNeID đã thu</span>
                     </div>
                     <div class="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
                         <span class="material-symbols-outlined text-2xl">paid</span>
@@ -340,7 +354,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
                         <h3 class="font-heading text-base font-extrabold text-teal-950">Sổ Quản Lý Hóa Đơn Viện Phí & Quyết Toán BHYT</h3>
-                        <p class="text-xs text-slate-500">Toàn bộ hóa đơn Đợt 1 (CLS) và Đợt 2 (Khám & Thuốc) đồng bộ theo kỳ tuần / tháng / năm</p>
+                        <p class="text-xs text-slate-500">Toàn bộ hóa đơn Đợt 1 (CLS) và Đợt 2 (Khám & Thuốc) đồng bộ theo kỳ ngày / tuần / tháng / năm</p>
                     </div>
                     <button type="button" onclick="exportInvoicesCsv()"
                             class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition">

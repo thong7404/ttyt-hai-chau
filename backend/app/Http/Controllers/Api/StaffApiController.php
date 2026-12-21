@@ -82,6 +82,86 @@ class StaffApiController extends Controller
         return DB::table('NHAN_VIEN')->value('ma_nhan_vien') ?: $default;
     }
 
+    private function normalizeShiftCode(?string $caTruc): string
+    {
+        $ca = trim((string) $caTruc);
+        if ($ca === 'Toi') return 'Chieu';
+        return in_array($ca, ['Sang', 'Chieu', 'Dem'], true) ? $ca : 'Sang';
+    }
+
+    private function getShiftDisplayName(string $caTruc): string
+    {
+        $code = $this->normalizeShiftCode($caTruc);
+        if ($code === 'Sang') return 'Ca Sáng (07:00 - 11:30)';
+        if ($code === 'Chieu') return 'Ca Chiều (13:00 - 16:30)';
+        if ($code === 'Dem') return 'Ca Đêm (16:30 - 07:00)';
+        return $code;
+    }
+
+    private function getShiftOrderRank(string $caTruc): int
+    {
+        $code = $this->normalizeShiftCode($caTruc);
+        if ($code === 'Sang') return 1;
+        if ($code === 'Chieu') return 2;
+        return 3;
+    }
+
+    private function getShiftDateTimeWindow(string $ngayLamViec, string $caTruc): array
+    {
+        $dateYmd = substr($ngayLamViec, 0, 10);
+        $code = $this->normalizeShiftCode($caTruc);
+
+        if ($code === 'Sang') {
+            return ["{$dateYmd} 07:00:00", "{$dateYmd} 11:29:59"];
+        }
+        if ($code === 'Chieu') {
+            return ["{$dateYmd} 11:30:00", "{$dateYmd} 16:29:59"];
+        }
+        $nextDay = Carbon::parse($dateYmd)->addDay()->format('Y-m-d');
+        return ["{$dateYmd} 16:30:00", "{$nextDay} 06:59:59"];
+    }
+
+    /**
+     * Nhận diện hồ sơ / lịch hẹn được đánh dấu ƯU TIÊN KHÁM TRƯỚC (hẹn lại từ Đo sinh hiệu)
+     */
+    private function isPriorityText(?string $text): bool
+    {
+        $s = mb_strtolower(trim((string) $text), 'UTF-8');
+        return str_contains($s, '[ưu tiên') || str_contains($s, 'ưu tiên khám trước');
+    }
+
+    private function stripPriorityPrefix(?string $text): string
+    {
+        $clean = trim((string) $text);
+        $clean = preg_replace('/^\[ƯU TIÊN[^\]]*\]\s*/iu', '', $clean);
+        return trim((string) $clean);
+    }
+
+    /**
+     * Đếm tổng lượt bệnh nhân đã dùng trong 1 ca trực (lịch hẹn chưa hủy + khách trực tiếp)
+     */
+    private function calculateShiftUsage(string $maLichLam, string $maNhanVien, string $ngayLamViec, string $caTruc): array
+    {
+        $soLichHen = DB::table('LICH_HEN_KHAM')
+            ->where('ma_lich_lam', $maLichLam)
+            ->where('trang_thai_hen', '!=', 'DaHuy')
+            ->count();
+
+        [$startDt, $endDt] = $this->getShiftDateTimeWindow($ngayLamViec, $caTruc);
+
+        $soKhachTrucTiep = DB::table('HO_SO_KHAM_BENH')
+            ->where('ma_nhan_vien', $maNhanVien)
+            ->whereNull('ma_lich_hen')
+            ->whereBetween('thoi_gian_tiep_nhan', [$startDt, $endDt])
+            ->count();
+
+        return [
+            'so_lich_hen'        => $soLichHen,
+            'so_khach_truc_tiep' => $soKhachTrucTiep,
+            'so_da_nhan'         => $soLichHen + $soKhachTrucTiep,
+        ];
+    }
+
     /**
      * Kiểm tra một bản ghi NGUOI_DUNG có phải là vỏ tài khoản vãng lai chưa kích hoạt web hay không
      */
@@ -144,7 +224,6 @@ class StaffApiController extends Controller
             ];
         }
 
-        // Ca Đêm (16:30 hôm nay đến 07:00 sáng hôm sau)
         $shiftDate = ($hm < '07:00')
             ? $now->copy()->subDay()->format('Y-m-d')
             : $now->format('Y-m-d');
@@ -158,7 +237,7 @@ class StaffApiController extends Controller
     }
 
     /**
-     * Lấy danh sách Bác sĩ và Phòng khám đang có lịch trực trong LICH_LAM_VIEC ở ca hiện tại
+     * Lấy danh sách Bác sĩ đang có lịch trực ca hiện tại kèm tình trạng kín lịch / suất còn lại
      */
     private function getActiveDutyDoctors(string $ngayLamViec, string $caTruc)
     {
@@ -197,11 +276,28 @@ class StaffApiController extends Controller
             )
             ->get()
             ->unique(fn ($row) => $row->ma_phong . '_' . $row->ma_nhan_vien)
+            ->map(function ($row) {
+                $caNorm = $this->normalizeShiftCode($row->ca_truc);
+                $dateYmd = substr((string) $row->ngay_lam_viec, 0, 10);
+                $maxSlots = max(1, (int) ($row->so_luong_bn_toi_da ?: 30));
+                $usage = $this->calculateShiftUsage($row->ma_lich_lam, $row->ma_nhan_vien, $dateYmd, $caNorm);
+
+                $row->ca_truc = $caNorm;
+                $row->ngay_lam_viec = $dateYmd;
+                $row->so_luong_bn_toi_da = $maxSlots;
+                $row->so_lich_hen = $usage['so_lich_hen'];
+                $row->so_khach_truc_tiep = $usage['so_khach_truc_tiep'];
+                $row->so_da_nhan = $usage['so_da_nhan'];
+                $row->so_con_lai = max(0, $maxSlots - $usage['so_da_nhan']);
+                $row->da_kin_lich = ($usage['so_da_nhan'] >= $maxSlots);
+
+                return $row;
+            })
             ->values();
     }
 
     /**
-     * 1. ĐỒNG BỘ DỮ LIỆU CHO NHÂN VIÊN Y TẾ (GỒM LỊCH TRỰC CA HIỆN TẠI)
+     * 1. ĐỒNG BỘ DỮ LIỆU CHO NHÂN VIÊN Y TẾ (GỒM LỊCH TRỰC CA HIỆN TẠI, SUẤT TRỐNG & CỜ ƯU TIÊN)
      */
     public function getDashboardData()
     {
@@ -235,7 +331,12 @@ class StaffApiController extends Controller
                     'llv.ma_nhan_vien as ma_bac_si',
                     'nd_bs.ho_ten as ten_bac_si'
                 )
-                ->get();
+                ->get()
+                ->map(function ($row) {
+                    $row->uu_tien = $this->isPriorityText($row->trieu_chung_ban_dau);
+                    return $row;
+                })
+                ->values();
 
             $danhSachKhoa = DB::table('KHOA')->orderBy('ma_khoa', 'asc')->get();
 
@@ -270,6 +371,7 @@ class StaffApiController extends Controller
                     $join->on('k.ma_khoa', '=', 'p.ma_khoa')->where('p.loai_phong', '=', 'PhongKhamBS');
                 })
                 ->leftJoin('CHI_SO_SINH_HIEU as sh', 'hs.ma_ho_so_kham', '=', 'sh.ma_ho_so_kham')
+                ->orderByRaw("CASE WHEN hs.trieu_chung_lam_sang LIKE '%[ƯU TIÊN%' THEN 0 ELSE 1 END ASC")
                 ->orderBy('hs.so_thu_tu_kham', 'asc')
                 ->select(
                     'hs.*',
@@ -299,6 +401,7 @@ class StaffApiController extends Controller
                 ->map(function ($row) {
                     $isWaiting = ($row->trang_thai_hang_doi === 'ChoSinhHieu' && empty($row->ma_sinh_hieu));
                     $row->trang_thai_do = $isWaiting ? 'ChoDo' : 'DaDo';
+                    $row->uu_tien = $this->isPriorityText($row->trieu_chung_lam_sang);
                     return $row;
                 })
                 ->values();
@@ -336,7 +439,6 @@ class StaffApiController extends Controller
                     ->get();
             }
 
-            // Lọc Phòng khám & Bác sĩ đang có lịch trực trong ca hiện tại từ bảng LICH_LAM_VIEC
             $caTrucHienTai = $this->getCurrentActiveShiftInfo();
             $lichTrucBacSiHienTai = $this->getActiveDutyDoctors(
                 $caTrucHienTai['ngay_lam_viec'],
@@ -347,14 +449,17 @@ class StaffApiController extends Controller
                 ->groupBy('ma_phong')
                 ->map(function ($group) {
                     $first = $group->first();
+                    $availableDocsCount = $group->filter(fn ($d) => empty($d->da_kin_lich))->count();
                     return [
-                        'ma_phong'       => $first->ma_phong,
-                        'so_phong'       => $first->so_phong,
-                        'ten_phong'      => $first->ten_phong,
-                        'ma_khoa'        => $first->ma_khoa,
-                        'ten_khoa'       => $first->ten_khoa,
-                        'gia_kham'       => $first->gia_kham,
-                        'so_bac_si_truc' => $group->count(),
+                        'ma_phong'          => $first->ma_phong,
+                        'so_phong'          => $first->so_phong,
+                        'ten_phong'         => $first->ten_phong,
+                        'ma_khoa'           => $first->ma_khoa,
+                        'ten_khoa'          => $first->ten_khoa,
+                        'gia_kham'          => $first->gia_kham,
+                        'so_bac_si_truc'    => $group->count(),
+                        'so_bac_si_con_cho' => $availableDocsCount,
+                        'da_kin_lich'       => ($availableDocsCount === 0),
                     ];
                 })
                 ->sortBy('so_phong')
@@ -379,16 +484,332 @@ class StaffApiController extends Controller
     }
 
     /**
+     * 1b. LẤY LỊCH TRỰC SẮP TỚI CỦA BÁC SĨ (CHIỀU HÔM NAY / NGÀY MAI / NGÀY KIA...) ĐỂ ĐO SINH HIỆU HẸN LẠI
+     */
+    public function getDoctorUpcomingShifts(string $maBacSi)
+    {
+        try {
+            $maBacSiNv = DB::table('NHAN_VIEN')->where('ma_nhan_vien', trim($maBacSi))->value('ma_nhan_vien')
+                ?: DB::table('NHAN_VIEN')->where('ma_nguoi_dung', trim($maBacSi))->value('ma_nhan_vien');
+
+            if (!$maBacSiNv) {
+                return response()->json(['status' => 'error', 'message' => 'Không tìm thấy thông tin Bác sĩ!'], 404);
+            }
+
+            $now = Carbon::now('Asia/Ho_Chi_Minh');
+            $todayYmd = $now->format('Y-m-d');
+            $endYmd = $now->copy()->addDays(14)->format('Y-m-d');
+            $activeShift = $this->getCurrentActiveShiftInfo();
+            $activeRank = $this->getShiftOrderRank($activeShift['ca_truc']);
+
+            $rawShifts = DB::table('LICH_LAM_VIEC as llv')
+                ->join('NHAN_VIEN as nv', 'llv.ma_nhan_vien', '=', 'nv.ma_nhan_vien')
+                ->join('NGUOI_DUNG as nd', 'nv.ma_nguoi_dung', '=', 'nd.ma_nguoi_dung')
+                ->join('PHONG as p', 'llv.ma_phong', '=', 'p.ma_phong')
+                ->join('KHOA as k', 'p.ma_khoa', '=', 'k.ma_khoa')
+                ->where('llv.ma_nhan_vien', $maBacSiNv)
+                ->whereDate('llv.ngay_lam_viec', '>=', $todayYmd)
+                ->whereDate('llv.ngay_lam_viec', '<=', $endYmd)
+                ->where('p.loai_phong', 'PhongKhamBS')
+                ->orderBy('llv.ngay_lam_viec', 'asc')
+                ->orderByRaw("FIELD(llv.ca_truc, 'Sang', 'Chieu', 'Toi', 'Dem')")
+                ->select(
+                    'llv.ma_lich_lam',
+                    'llv.ma_nhan_vien',
+                    'llv.ma_phong',
+                    'llv.ngay_lam_viec',
+                    'llv.ca_truc',
+                    'llv.so_luong_bn_toi_da',
+                    'nd.ho_ten as ten_bac_si',
+                    'p.so_phong',
+                    'p.ten_phong',
+                    'k.ma_khoa',
+                    'k.ten_khoa'
+                )
+                ->get();
+
+            $dayNames = [
+                0 => 'Chủ Nhật', 1 => 'Thứ 2', 2 => 'Thứ 3', 3 => 'Thứ 4',
+                4 => 'Thứ 5', 5 => 'Thứ 6', 6 => 'Thứ 7'
+            ];
+
+            $upcomingShifts = [];
+            foreach ($rawShifts as $sh) {
+                $dateYmd = substr((string) $sh->ngay_lam_viec, 0, 10);
+                $caNorm = $this->normalizeShiftCode($sh->ca_truc);
+                $caRank = $this->getShiftOrderRank($caNorm);
+
+                // Bỏ qua ca hiện tại đang bận hoặc ca đã qua trong ngày hôm nay
+                if ($dateYmd < $activeShift['ngay_lam_viec']) {
+                    continue;
+                }
+                if ($dateYmd === $activeShift['ngay_lam_viec'] && $caRank <= $activeRank) {
+                    continue;
+                }
+
+                $diffDays = Carbon::parse($todayYmd)->diffInDays(Carbon::parse($dateYmd), false);
+                $dayOfWeekLabel = $dayNames[Carbon::parse($dateYmd)->dayOfWeek] ?? '';
+
+                if ($diffDays === 0) {
+                    $nhomNgay = ($caNorm === 'Chieu') ? 'Buổi chiều hôm nay' : 'Ca tối/đêm hôm nay';
+                } elseif ($diffDays === 1) {
+                    $nhomNgay = 'Ngày mai';
+                } elseif ($diffDays === 2) {
+                    $nhomNgay = 'Ngày kia';
+                } else {
+                    $nhomNgay = "{$dayOfWeekLabel} (" . Carbon::parse($dateYmd)->format('d/m/Y') . ')';
+                }
+
+                $maxSlots = max(1, (int) ($sh->so_luong_bn_toi_da ?: 30));
+                $usage = $this->calculateShiftUsage($sh->ma_lich_lam, $maBacSiNv, $dateYmd, $caNorm);
+
+                $sh->ngay_lam_viec = $dateYmd;
+                $sh->ca_truc = $caNorm;
+                $sh->ten_ca_truc = $this->getShiftDisplayName($caNorm);
+                $sh->nhom_ngay = $nhomNgay;
+                $sh->thu_trong_tuan = $dayOfWeekLabel;
+                $sh->diff_days = $diffDays;
+                $sh->so_luong_bn_toi_da = $maxSlots;
+                $sh->so_da_nhan = $usage['so_da_nhan'];
+                $sh->so_con_lai = max(0, $maxSlots - $usage['so_da_nhan']);
+                $sh->da_kin_lich = ($usage['so_da_nhan'] >= $maxSlots);
+
+                $upcomingShifts[] = $sh;
+            }
+
+            return response()->json([
+                'status'          => 'success',
+                'ma_bac_si'       => $maBacSiNv,
+                'ca_truc_hien_tai' => $activeShift,
+                'shifts'          => $upcomingShifts
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * 1c. HẸN LẠI BỆNH NHÂN TỪ PHÒNG ĐO SINH HIỆU KHI BÁC SĨ BẬN
+     * - Tạo lịch hẹn mới (LICH_HEN_KHAM) theo lịch trực của Bác sĩ (chiều hôm nay / ngày mai / ngày kia...)
+     * - Gắn nhãn [ƯU TIÊN KHÁM TRƯỚC] để khi bệnh nhân quay lại sẽ bắt đầu lại từ Tiếp nhận và được ưu tiên khám trước.
+     * - Xóa hồ sơ HO_SO_KHAM_BENH chưa đo sinh hiệu của lượt hiện tại để tránh trùng lặp & giải phóng lượt ca hiện tại.
+     */
+    public function rescheduleFromVitals(Request $request)
+    {
+        $maHoSo    = trim((string) $request->input('ma_ho_so_kham', ''));
+        $maLichLam = trim((string) $request->input('ma_lich_lam', ''));
+        $lyDo      = trim((string) ($request->input('ly_do') ?: 'Bác sĩ đang bận, hẹn lại từ phòng Đo sinh hiệu'));
+
+        if ($maHoSo === '' || $maLichLam === '') {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Thiếu mã hồ sơ khám hoặc lịch trực mới của Bác sĩ!'
+            ], 400);
+        }
+
+        DB::beginTransaction();
+        try {
+            $hoSo = DB::table('HO_SO_KHAM_BENH as hs')
+                ->join('BENH_NHAN as bn', 'hs.ma_benh_nhan', '=', 'bn.ma_benh_nhan')
+                ->leftJoin('NGUOI_DUNG as nd_bn', 'bn.ma_nguoi_dung', '=', 'nd_bn.ma_nguoi_dung')
+                ->where('hs.ma_ho_so_kham', $maHoSo)
+                ->select('hs.*', 'bn.ma_nguoi_dung as ma_nd_bn', 'nd_bn.ho_ten as ten_benh_nhan')
+                ->first();
+
+            if (!$hoSo) {
+                DB::rollBack();
+                return response()->json(['status' => 'error', 'message' => 'Không tìm thấy hồ sơ khám bệnh!'], 404);
+            }
+
+            $hasVitals = DB::table('CHI_SO_SINH_HIEU')->where('ma_ho_so_kham', $maHoSo)->exists();
+            $hasCls    = DB::table('CHI_DINH_CAN_LAM_SANG')->where('ma_ho_so_kham', $maHoSo)->exists();
+            $hasDon    = DB::table('DON_THUOC')->where('ma_ho_so_kham', $maHoSo)->exists();
+            $hasHd     = DB::table('HOA_DON_VIEN_PHI')->where('ma_ho_so_kham', $maHoSo)->exists();
+
+            if ($hoSo->trang_thai_hang_doi !== 'ChoSinhHieu' || $hasVitals || $hasCls || $hasDon || $hasHd) {
+                DB::rollBack();
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => 'Chỉ có thể hẹn lại từ phòng Đo sinh hiệu đối với hồ sơ đang chờ đo sinh hiệu (chưa đo và chưa phát sinh chỉ định/hóa đơn)!'
+                ], 400);
+            }
+
+            $targetShift = DB::table('LICH_LAM_VIEC as llv')
+                ->join('NHAN_VIEN as nv', 'llv.ma_nhan_vien', '=', 'nv.ma_nhan_vien')
+                ->join('NGUOI_DUNG as nd', 'nv.ma_nguoi_dung', '=', 'nd.ma_nguoi_dung')
+                ->join('PHONG as p', 'llv.ma_phong', '=', 'p.ma_phong')
+                ->join('KHOA as k', 'p.ma_khoa', '=', 'k.ma_khoa')
+                ->where('llv.ma_lich_lam', $maLichLam)
+                ->select('llv.*', 'nd.ho_ten as ten_bac_si', 'p.so_phong', 'p.ten_phong', 'k.ten_khoa')
+                ->first();
+
+            if (!$targetShift) {
+                DB::rollBack();
+                return response()->json(['status' => 'error', 'message' => 'Không tìm thấy lịch trực đã chọn của Bác sĩ!'], 404);
+            }
+
+            $now = Carbon::now('Asia/Ho_Chi_Minh');
+            $shiftDate = substr((string) $targetShift->ngay_lam_viec, 0, 10);
+            $caNorm = $this->normalizeShiftCode($targetShift->ca_truc);
+            $khungGioMoi = $this->getShiftDisplayName($caNorm);
+
+            $baseSymptom = $this->stripPriorityPrefix($hoSo->trieu_chung_lam_sang ?: 'Khám lâm sàng');
+            $prioritySymptom = mb_substr(
+                "[ƯU TIÊN KHÁM TRƯỚC - Hẹn lại từ ĐSH] {$baseSymptom} (Lý do: {$lyDo})",
+                0,
+                250,
+                'UTF-8'
+            );
+
+            // 1. Tạo lịch hẹn ưu tiên mới trong LICH_HEN_KHAM (bệnh nhân quay lại sẽ bắt đầu từ Tiếp nhận)
+            $maLichHenMoi = $this->generateNextCode('LICH_HEN_KHAM', 'ma_lich_hen', 'LH', 3);
+            DB::table('LICH_HEN_KHAM')->insert($this->filterValidColumns('LICH_HEN_KHAM', [
+                'ma_lich_hen'         => $maLichHenMoi,
+                'ma_benh_nhan'        => $hoSo->ma_benh_nhan,
+                'ma_lich_lam'         => $targetShift->ma_lich_lam,
+                'ngay_hen_kham'       => $shiftDate,
+                'khung_gio_hen'       => $khungGioMoi,
+                'trieu_chung_ban_dau' => $prioritySymptom,
+                'trang_thai_hen'      => 'ChoTiepNhan'
+            ]));
+
+            // 2. Nếu hồ sơ cũ có gắn lịch hẹn cũ -> đánh dấu hủy lịch hẹn cũ để giải phóng suất ca hiện tại
+            if (!empty($hoSo->ma_lich_hen)) {
+                DB::table('LICH_HEN_KHAM')
+                    ->where('ma_lich_hen', $hoSo->ma_lich_hen)
+                    ->update($this->filterValidColumns('LICH_HEN_KHAM', [
+                        'trang_thai_hen' => 'DaHuy',
+                        'ly_do_huy'      => "Bác sĩ bận - Đã chuyển sang lịch hẹn ưu tiên #{$maLichHenMoi}",
+                        'thoi_gian_huy'  => $now
+                    ]));
+            }
+
+            // 3. Xóa hồ sơ chưa đo sinh hiệu của lượt cũ để khi quay lại bệnh nhân bắt đầu lại từ Tiếp nhận
+            DB::table('HO_SO_KHAM_BENH')->where('ma_ho_so_kham', $maHoSo)->delete();
+
+            // 4. Ghi thêm thông báo cho bệnh nhân trên cổng web (nếu có tài khoản web)
+            if (!empty($hoSo->ma_nd_bn) && Schema::hasTable('THONG_BAO')) {
+                try {
+                    $maTb = $this->generateNextCode('THONG_BAO', 'ma_thong_bao', 'TB', 3);
+                    DB::table('THONG_BAO')->insert($this->filterValidColumns('THONG_BAO', [
+                        'ma_thong_bao'   => $maTb,
+                        'ma_nguoi_dung'  => $hoSo->ma_nd_bn,
+                        'tieu_de'        => "Hẹn lịch khám ưu tiên #{$maLichHenMoi} ({$shiftDate} - {$khungGioMoi})",
+                        'noi_dung'       => "Do {$targetShift->ten_bac_si} hiện đang bận, phòng Đo sinh hiệu đã hẹn lại lịch khám ƯU TIÊN cho bạn vào {$khungGioMoi} ngày {$shiftDate} tại Phòng {$targetShift->so_phong} ({$targetShift->ten_khoa}). Khi quay lại, vui lòng ghé Quầy Tiếp nhận P101 để làm thủ tục và được ưu tiên khám trước.",
+                        'loai_thong_bao' => 'NhacLichHen',
+                        'ngay_tao'       => $now
+                    ]));
+                } catch (\Throwable $tbErr) {
+                }
+            }
+
+            DB::commit();
+
+            return response()->json([
+                'status'        => 'success',
+                'ma_lich_hen'   => $maLichHenMoi,
+                'ma_benh_nhan'  => $hoSo->ma_benh_nhan,
+                'ten_benh_nhan' => $hoSo->ten_benh_nhan,
+                'ngay_hen_kham' => $shiftDate,
+                'khung_gio_hen' => $khungGioMoi,
+                'ten_bac_si'    => $targetShift->ten_bac_si,
+                'so_phong'      => $targetShift->so_phong,
+                'ten_khoa'      => $targetShift->ten_khoa,
+                'message'       => "Đã hẹn lại lịch khám ƯU TIÊN (#{$maLichHenMoi}) cho bệnh nhân {$hoSo->ten_benh_nhan} vào {$khungGioMoi} ngày {$shiftDate} ({$targetShift->ten_bac_si} - Phòng {$targetShift->so_phong}). Khi bệnh nhân quay lại sẽ bắt đầu lại từ Quầy Tiếp nhận và được ưu tiên khám trước!"
+            ]);
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return response()->json(['status' => 'error', 'message' => 'Lỗi hẹn lịch lại: ' . $e->getMessage()], 400);
+        }
+    }
+
+    /**
+     * 1d. TRA CỨU NHANH HỒ SƠ BỆNH NHÂN CŨ THEO CCCD/VNeID, MÃ THẺ BHYT HOẶC SĐT (SAU KHI QUÉT AI OCR)
+     */
+    public function lookupPatientByIdentity(Request $request)
+    {
+        try {
+            $vneidRaw = $request->input('vneid') ?: $request->input('so_cccd') ?: '';
+            $vneid    = preg_replace('/\s+/', '', trim((string) $vneidRaw));
+            $soBhyt   = strtoupper(trim((string) $request->input('so_the_bhyt', '')));
+            $sdt      = trim((string) $request->input('so_dien_thoai', ''));
+
+            if ($vneid === '' && $soBhyt === '' && $sdt === '') {
+                return response()->json(['status' => 'success', 'patient' => null]);
+            }
+
+            $bn = null;
+            $nd = null;
+
+            if ($vneid !== '') {
+                $nd = DB::table('NGUOI_DUNG')->where('vneid', $vneid)->first();
+                if ($nd) {
+                    $bn = DB::table('BENH_NHAN')->where('ma_nguoi_dung', $nd->ma_nguoi_dung)->first();
+                }
+                if (!$bn && Schema::hasColumn('BENH_NHAN', 'so_cccd')) {
+                    $bn = DB::table('BENH_NHAN')->where('so_cccd', $vneid)->first();
+                    if ($bn && $bn->ma_nguoi_dung) {
+                        $nd = DB::table('NGUOI_DUNG')->where('ma_nguoi_dung', $bn->ma_nguoi_dung)->first();
+                    }
+                }
+            }
+
+            if (!$bn && $soBhyt !== '') {
+                $bn = DB::table('BENH_NHAN')->where('so_the_bhyt', $soBhyt)->first();
+                if ($bn && $bn->ma_nguoi_dung) {
+                    $nd = DB::table('NGUOI_DUNG')->where('ma_nguoi_dung', $bn->ma_nguoi_dung)->first();
+                }
+            }
+
+            if (!$bn && $sdt !== '') {
+                $nd = DB::table('NGUOI_DUNG')
+                    ->where('so_dien_thoai', $sdt)
+                    ->where('vai_tro', 'BenhNhan')
+                    ->first();
+                if ($nd) {
+                    $bn = DB::table('BENH_NHAN')->where('ma_nguoi_dung', $nd->ma_nguoi_dung)->first();
+                }
+            }
+
+            if (!$bn) {
+                return response()->json(['status' => 'success', 'patient' => null]);
+            }
+
+            return response()->json([
+                'status'  => 'success',
+                'patient' => [
+                    'ma_benh_nhan'            => $bn->ma_benh_nhan,
+                    'ma_nguoi_dung'           => $bn->ma_nguoi_dung,
+                    'ho_ten'                  => $nd->ho_ten ?? '',
+                    'so_dien_thoai'           => $nd->so_dien_thoai ?? '',
+                    'vneid'                   => $nd->vneid ?? ($bn->so_cccd ?? ''),
+                    'ngay_sinh'               => $bn->ngay_sinh ?? null,
+                    'gioi_tinh'               => $bn->gioi_tinh ?? 'Nam',
+                    'dia_chi'                 => $bn->dia_chi ?? '',
+                    'so_the_bhyt'             => $bn->so_the_bhyt ?? '',
+                    'han_the_bhyt'            => $bn->han_the_bhyt ?? null,
+                    'noi_dang_ky_bhyt'        => $bn->noi_dang_ky_bhyt ?? 'TTYT Phường Hải Châu',
+                    'tien_su_di_ung_benh_nen' => $bn->tien_su_di_ung_benh_nen ?? 'Không có',
+                    'stk_ngan_hang'           => $bn->stk_ngan_hang ?? '',
+                ]
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
      * 2. TIẾP NHẬN BỆNH NHÂN & CẤP SỐ THỨ TỰ KHÁM SÀNG LỌC
-     * - Bắt buộc kiểm tra Phòng khám & Bác sĩ phải có lịch trực ca hiện tại trong LICH_LAM_VIEC.
-     * - Tự động tra cứu hồ sơ cũ theo Mã BN -> VNeID -> Số thẻ BHYT -> SĐT để gom chung 1 mã bệnh nhân.
-     * - Nếu là khách vãng lai chưa từng có tài khoản: tự tạo vỏ tài khoản (ChuaKichHoat) + mã BN + lưu bệnh án với ma_lich_hen = NULL.
+     * - Kiểm tra Phòng khám & Bác sĩ phải có lịch trực ca hiện tại.
+     * - Nếu là khách khám trực tiếp (không có ma_lich_hen) và bác sĩ đã kín lịch trong ca -> chặn tiếp nhận & báo rõ.
+     * - Nếu bệnh nhân quay lại theo lịch hẹn ưu tiên -> giữ cờ [ƯU TIÊN KHÁM TRƯỚC] để xếp đầu hàng đợi Đo sinh hiệu & Bác sĩ.
      */
     public function receivePatient(Request $request)
     {
-        // Kiểm tra lịch trực ca hiện tại trước khi ghi dữ liệu vào CSDL
         $maPhongKham  = trim((string) ($request->ma_phong_kham ?? $request->ma_phong ?? ''));
         $maBacSiInput = $request->filled('ma_bac_si') ? trim((string) $request->ma_bac_si) : '';
+        $maLichHenVal = $request->filled('ma_lich_hen') ? trim((string) $request->ma_lich_hen) : '';
+        $isWalkIn     = ($maLichHenVal === '');
 
         $caTrucHienTai  = $this->getCurrentActiveShiftInfo();
         $activeDutyDocs = $this->getActiveDutyDoctors(
@@ -411,8 +832,9 @@ class StaffApiController extends Controller
             ], 400);
         }
 
-        if ($maBacSiInput === '' || $maBacSiInput === 'ANY') {
-            $maBacSi = $docsInSelectedRoom->first()->ma_nhan_vien;
+        if ($maBacSiInput === '' || strtoupper($maBacSiInput) === 'ANY') {
+            $matchedDuty = $docsInSelectedRoom->first(fn ($d) => empty($d->da_kin_lich))
+                ?: $docsInSelectedRoom->first();
         } else {
             $matchedDuty = $docsInSelectedRoom->first(function ($doc) use ($maBacSiInput) {
                 return (string) $doc->ma_nhan_vien === $maBacSiInput
@@ -425,21 +847,32 @@ class StaffApiController extends Controller
                     'message' => "Bác sĩ đã chọn không có lịch trực tại phòng này trong {$caTrucHienTai['ten_ca_truc']} (ngày {$caTrucHienTai['ngay_lam_viec']}). Vui lòng chọn bác sĩ đang trực hoặc đợi ngày mai!"
                 ], 400);
             }
-            $maBacSi = $matchedDuty->ma_nhan_vien;
         }
+
+        if ($isWalkIn && !empty($matchedDuty->da_kin_lich)) {
+            return response()->json([
+                'status'             => 'error',
+                'is_full'            => true,
+                'so_da_nhan'         => $matchedDuty->so_da_nhan,
+                'so_luong_bn_toi_da' => $matchedDuty->so_luong_bn_toi_da,
+                'message'            => "{$matchedDuty->ho_ten} (Phòng {$matchedDuty->so_phong}) đã kín lịch / đủ lượt khám tối đa ({$matchedDuty->so_da_nhan}/{$matchedDuty->so_luong_bn_toi_da} bệnh nhân) trong {$caTrucHienTai['ten_ca_truc']} ngày {$caTrucHienTai['ngay_lam_viec']}. Vui lòng chọn bác sĩ khác hoặc hẹn bệnh nhân sang ca sau!"
+            ], 400);
+        }
+
+        $maBacSi = $matchedDuty->ma_nhan_vien;
 
         DB::beginTransaction();
         try {
             $maBenhNhanInput = $request->filled('ma_benh_nhan') ? trim((string) $request->ma_benh_nhan) : '';
             $hoTen           = mb_strtoupper(trim((string) $request->ho_ten), 'UTF-8');
             $sdt             = trim((string) $request->so_dien_thoai);
-            $vneid           = $request->filled('vneid') ? trim((string) $request->vneid) : null;
+            $vneidInput      = $request->filled('vneid') ? $request->vneid : ($request->filled('so_cccd') ? $request->so_cccd : null);
+            $vneid           = $vneidInput ? preg_replace('/\s+/', '', trim((string) $vneidInput)) : null;
             $soTheBhyt       = $request->filled('so_the_bhyt') ? strtoupper(trim((string) $request->so_the_bhyt)) : null;
 
             $existingBn   = null;
             $existingUser = null;
 
-            // 1. Ưu tiên tìm theo ma_benh_nhan (trường hợp chọn từ lịch hẹn)
             if ($maBenhNhanInput !== '') {
                 $existingBn = DB::table('BENH_NHAN')->where('ma_benh_nhan', $maBenhNhanInput)->first();
                 if ($existingBn && $existingBn->ma_nguoi_dung) {
@@ -447,7 +880,6 @@ class StaffApiController extends Controller
                 }
             }
 
-            // 2. Nếu chưa thấy, tìm theo số VNeID trong NGUOI_DUNG
             if (!$existingBn && $vneid) {
                 $userByVneid = DB::table('NGUOI_DUNG')->where('vneid', $vneid)->first();
                 if ($userByVneid) {
@@ -456,7 +888,16 @@ class StaffApiController extends Controller
                 }
             }
 
-            // 3. Nếu chưa thấy, tìm theo số thẻ BHYT trong BENH_NHAN
+            if (!$existingBn && $vneid && Schema::hasColumn('BENH_NHAN', 'so_cccd')) {
+                $bnByCccd = DB::table('BENH_NHAN')->where('so_cccd', $vneid)->first();
+                if ($bnByCccd) {
+                    $existingBn = $bnByCccd;
+                    if ($bnByCccd->ma_nguoi_dung) {
+                        $existingUser = DB::table('NGUOI_DUNG')->where('ma_nguoi_dung', $bnByCccd->ma_nguoi_dung)->first();
+                    }
+                }
+            }
+
             if (!$existingBn && $soTheBhyt) {
                 $bnByBhyt = DB::table('BENH_NHAN')->where('so_the_bhyt', $soTheBhyt)->first();
                 if ($bnByBhyt) {
@@ -467,7 +908,6 @@ class StaffApiController extends Controller
                 }
             }
 
-            // 4. Nếu chưa thấy, tìm theo số điện thoại của bệnh nhân trong NGUOI_DUNG
             if (!$existingBn && $sdt !== '') {
                 $userByPhone = DB::table('NGUOI_DUNG')
                     ->where('so_dien_thoai', $sdt)
@@ -514,6 +954,7 @@ class StaffApiController extends Controller
                         'han_the_bhyt'            => $request->han_the_bhyt ?: $existingBn->han_the_bhyt,
                         'noi_dang_ky_bhyt'        => $request->filled('noi_dang_ky_bhyt') ? trim((string) $request->noi_dang_ky_bhyt) : ($existingBn->noi_dang_ky_bhyt ?: 'TTYT Phường Hải Châu'),
                         'tien_su_di_ung_benh_nen' => $request->filled('tien_su_di_ung_benh_nen') ? trim((string) $request->tien_su_di_ung_benh_nen) : ($existingBn->tien_su_di_ung_benh_nen ?: 'Không có'),
+                        'so_cccd'                 => $vneid ?: ($existingBn->so_cccd ?? null),
                         'stk_ngan_hang'           => $request->filled('stk_ngan_hang') ? trim((string) $request->stk_ngan_hang) : ($existingBn->stk_ngan_hang ?? null)
                     ]));
 
@@ -526,7 +967,6 @@ class StaffApiController extends Controller
                     $userIdForPatient = $existingUser->ma_nguoi_dung;
                     $accountMode = $this->isWalkInPlaceholderUser($existingUser) ? 'walkin_reused' : 'registered_existing';
                 } else {
-                    // Khách vãng lai khám trực tiếp lần đầu -> Tạo vỏ tài khoản chờ kích hoạt
                     $userIdForPatient = $this->generateNextCode('NGUOI_DUNG', 'ma_nguoi_dung', 'ND', 3);
                     DB::table('NGUOI_DUNG')->insert($this->filterValidColumns('NGUOI_DUNG', [
                         'ma_nguoi_dung' => $userIdForPatient,
@@ -555,14 +995,27 @@ class StaffApiController extends Controller
                     'han_the_bhyt'            => $request->han_the_bhyt ?: null,
                     'noi_dang_ky_bhyt'        => $request->noi_dang_ky_bhyt ?: 'TTYT Phường Hải Châu',
                     'tien_su_di_ung_benh_nen' => $request->tien_su_di_ung_benh_nen ?: 'Không có',
+                    'so_cccd'                 => $vneid,
                     'stk_ngan_hang'           => $request->stk_ngan_hang ?: null
                 ]));
             }
 
-            if ($request->filled('ma_lich_hen')) {
+            $isPriority = $this->isPriorityText($request->trieu_chung_ban_dau);
+
+            if ($maLichHenVal !== '') {
+                $bookingRow = DB::table('LICH_HEN_KHAM')->where('ma_lich_hen', $maLichHenVal)->first();
+                if ($bookingRow && $this->isPriorityText($bookingRow->trieu_chung_ban_dau)) {
+                    $isPriority = true;
+                }
+
                 DB::table('LICH_HEN_KHAM')
-                    ->where('ma_lich_hen', trim((string) $request->ma_lich_hen))
+                    ->where('ma_lich_hen', $maLichHenVal)
                     ->update(['trang_thai_hen' => 'DaTiepNhan']);
+            }
+
+            $symptomText = trim((string) ($request->trieu_chung_ban_dau ?: 'Khám lâm sàng'));
+            if ($isPriority && !$this->isPriorityText($symptomText)) {
+                $symptomText = "[ƯU TIÊN KHÁM TRƯỚC] {$symptomText}";
             }
 
             $stt = DB::table('HO_SO_KHAM_BENH')
@@ -573,12 +1026,12 @@ class StaffApiController extends Controller
 
             DB::table('HO_SO_KHAM_BENH')->insert($this->filterValidColumns('HO_SO_KHAM_BENH', [
                 'ma_ho_so_kham'        => $maHoSo,
-                'ma_lich_hen'          => $request->filled('ma_lich_hen') ? trim((string) $request->ma_lich_hen) : null,
+                'ma_lich_hen'          => $maLichHenVal !== '' ? $maLichHenVal : null,
                 'ma_benh_nhan'         => $maBenhNhan,
                 'ma_nhan_vien'         => $maBacSi,
                 'so_thu_tu_kham'       => $stt,
                 'trang_thai_hang_doi'  => 'ChoSinhHieu',
-                'trieu_chung_lam_sang' => $request->trieu_chung_ban_dau ?: 'Khám lâm sàng',
+                'trieu_chung_lam_sang' => mb_substr($symptomText, 0, 250, 'UTF-8'),
                 'thoi_gian_tiep_nhan'  => Carbon::now('Asia/Ho_Chi_Minh')
             ]));
 
@@ -586,6 +1039,7 @@ class StaffApiController extends Controller
 
             return response()->json([
                 'status'         => 'success',
+                'uu_tien'        => $isPriority,
                 'so_thu_tu_kham' => $stt,
                 'ma_ho_so_kham'  => $maHoSo,
                 'ma_benh_nhan'   => $maBenhNhan,
@@ -600,7 +1054,6 @@ class StaffApiController extends Controller
 
     /**
      * 3. LƯU KẾT QUẢ KHÁM SÀNG LỌC (CHỈ SỐ SINH HIỆU) & ĐẨY SANG BÁC SĨ KHÁM
-     * - Chỉ cho phép lưu 1 lần khi hồ sơ đang chờ đo; đã đo xong chỉ được xem, không được sửa.
      */
     public function saveVitalSigns(Request $request)
     {
@@ -660,8 +1113,6 @@ class StaffApiController extends Controller
 
     /**
      * 4. CẬP NHẬT KẾT QUẢ & ĐA ẢNH CẬN LÂM SÀNG
-     * - Chỉ cho phép trả kết quả 1 lần; đã có kết quả chỉ được xem, không được sửa.
-     * - Chỉ chuyển hồ sơ sang Bác sĩ (ChoBSDocCLS) khi TẤT CẢ chỉ định CLS của hồ sơ đó đã có kết quả.
      */
     public function uploadClsResult(Request $request)
     {

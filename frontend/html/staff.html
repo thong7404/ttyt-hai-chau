@@ -61,7 +61,7 @@
             <div class="flex items-center gap-4 font-semibold text-slate-500">
                 <span class="inline-flex items-center gap-1 text-emerald-700">
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-                    MySQL Trực Tuyến (`ttyt_haichau_db`)
+                    MySQL Trực Tuyến (ttyt_haichau_db)
                 </span>
                 <span class="hidden md:inline">ttythaichau@danang.gov.vn</span>
             </div>
@@ -106,7 +106,7 @@
                             <div class="w-8 h-8 rounded-lg bg-teal-50 text-teal-600 group-hover/item:bg-teal-600 group-hover/item:text-white flex items-center justify-center shrink-0 transition">
                                 <span class="material-symbols-outlined text-lg">document_scanner</span>
                             </div>
-                            <span class="font-bold text-xs text-slate-800 group-hover/item:text-teal-700 whitespace-nowrap">Tiếp nhận & Quét BHYT</span>
+                            <span class="font-bold text-xs text-slate-800 group-hover/item:text-teal-700 whitespace-nowrap">Tiếp nhận & Quét BHYT / CCCD</span>
                         </button>
                         <button type="button" onclick="openStaffMenu('reception-lookup')"
                                 class="w-full px-3 py-2.5 rounded-xl hover:bg-teal-50 text-left flex items-center gap-2.5 transition group/item">
@@ -255,7 +255,7 @@
             <!-- SUBVIEW: QUÉT THẺ BHYT & PHIẾU TIẾP NHẬN BỆNH NHÂN -->
             <div id="reception-subview-form" class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
 
-                <!-- Cột trái (5/12): Quét thẻ BHYT mặt trước + Lịch hẹn chờ tiếp nhận -->
+                <!-- Cột trái (5/12): Quét thẻ BHYT / CCCD 2 mặt + Lịch hẹn chờ tiếp nhận -->
                 <div class="lg:col-span-5 space-y-5">
                     <div class="hospital-card rounded-2xl p-5 space-y-4">
                         <div class="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -264,31 +264,71 @@
                                     <span class="material-symbols-outlined text-xl">document_scanner</span>
                                 </div>
                                 <div>
-                                    <h3 class="font-heading font-bold text-sm text-teal-950">Quét Thẻ BHYT (AI OCR)</h3>
-                                    <p class="text-[11px] text-slate-500">AI Vision đọc ảnh mặt trước thẻ tự động điền phiếu</p>
+                                    <h3 class="font-heading font-bold text-sm text-teal-950">Quét Thẻ BHYT / CCCD 2 Mặt (AI OCR)</h3>
+                                    <p class="text-[11px] text-slate-500">AI Vision đọc 2 mặt thẻ BHYT hoặc CCCD gắn chip tự động điền phiếu</p>
                                 </div>
                             </div>
-                            <span class="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">AI OCR</span>
+                            <span class="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">AI OCR 2 Mặt</span>
                         </div>
 
-                        <div class="p-4 rounded-xl bg-teal-50/50 border border-dashed border-teal-300 text-center space-y-2.5 text-xs">
-                            <span class="font-bold text-teal-800 block text-[11px] uppercase">Ảnh Mặt Trước Thẻ BHYT *</span>
-                            <img id="bhyt-front-preview" src="" alt="Xem trước mặt trước thẻ BHYT"
-                                 class="hidden w-full max-h-40 object-contain rounded-lg border border-teal-200 bg-white mx-auto p-1"/>
-                            <label class="w-full py-2.5 px-4 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition">
-                                <span class="material-symbols-outlined text-base">upload_file</span>
-                                <span>Tải Ảnh Mặt Trước Thẻ BHYT</span>
-                                <input id="bhyt-front-input" type="file" accept="image/*" class="hidden" onchange="handleSelectBhytSide(event, 'front')"/>
-                            </label>
+                        <!-- Bộ chọn loại giấy tờ: Thẻ BHYT / CCCD -->
+                        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs">
+                            <button type="button" id="ocr-tab-bhyt" onclick="setOcrDocType('bhyt')"
+                                    class="py-2 px-3 rounded-lg bg-teal-600 text-white font-extrabold flex items-center justify-center gap-1.5 shadow-2xs transition">
+                                <span class="material-symbols-outlined text-base">health_and_safety</span>
+                                <span>Thẻ BHYT (2 mặt)</span>
+                            </button>
+                            <button type="button" id="ocr-tab-cccd" onclick="setOcrDocType('cccd')"
+                                    class="py-2 px-3 rounded-lg text-slate-600 hover:text-sky-700 hover:bg-white font-bold flex items-center justify-center gap-1.5 transition">
+                                <span class="material-symbols-outlined text-base">badge</span>
+                                <span>CCCD (2 mặt)</span>
+                            </button>
+                        </div>
+
+                        <!-- 2 Ô tải ảnh: Mặt trước & Mặt sau -->
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                            <!-- Mặt trước -->
+                            <div class="p-3 rounded-xl bg-teal-50/50 border border-dashed border-teal-300 text-center space-y-2 relative">
+                                <button type="button" id="btn-clear-ocr-front" onclick="clearOcrSide('front')"
+                                        title="Xóa ảnh mặt trước"
+                                        class="hidden absolute top-2 right-2 w-6 h-6 rounded-full bg-rose-100 hover:bg-rose-600 text-rose-600 hover:text-white font-bold text-xs flex items-center justify-center transition">
+                                    ×
+                                </button>
+                                <span id="ocr-front-title" class="font-bold text-teal-800 block text-[11px] uppercase">Mặt Trước Thẻ BHYT *</span>
+                                <img id="bhyt-front-preview" src="" alt="Xem trước mặt trước"
+                                     class="hidden w-full h-28 object-contain rounded-lg border border-teal-200 bg-white mx-auto p-1"/>
+                                <label class="w-full py-2 px-3 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer shadow-2xs transition">
+                                    <span class="material-symbols-outlined text-sm">upload_file</span>
+                                    <span id="ocr-front-btn-text">Tải Mặt Trước</span>
+                                    <input id="bhyt-front-input" type="file" accept="image/*" class="hidden" onchange="handleSelectBhytSide(event, 'front')"/>
+                                </label>
+                            </div>
+
+                            <!-- Mặt sau -->
+                            <div class="p-3 rounded-xl bg-sky-50/50 border border-dashed border-sky-300 text-center space-y-2 relative">
+                                <button type="button" id="btn-clear-ocr-back" onclick="clearOcrSide('back')"
+                                        title="Xóa ảnh mặt sau"
+                                        class="hidden absolute top-2 right-2 w-6 h-6 rounded-full bg-rose-100 hover:bg-rose-600 text-rose-600 hover:text-white font-bold text-xs flex items-center justify-center transition">
+                                    ×
+                                </button>
+                                <span id="ocr-back-title" class="font-bold text-sky-800 block text-[11px] uppercase">Mặt Sau Thẻ BHYT</span>
+                                <img id="bhyt-back-preview" src="" alt="Xem trước mặt sau"
+                                     class="hidden w-full h-28 object-contain rounded-lg border border-sky-200 bg-white mx-auto p-1"/>
+                                <label class="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer shadow-2xs transition">
+                                    <span class="material-symbols-outlined text-sm">flip</span>
+                                    <span id="ocr-back-btn-text">Tải Mặt Sau</span>
+                                    <input id="bhyt-back-input" type="file" accept="image/*" class="hidden" onchange="handleSelectBhytSide(event, 'back')"/>
+                                </label>
+                            </div>
                         </div>
 
                         <button type="button" id="btn-run-ocr" onclick="scanBhytWithAi()"
                                 class="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-xs transition">
                             <span class="material-symbols-outlined text-base">auto_fix_high</span>
-                            <span>AI QUÉT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM</span>
+                            <span id="btn-run-ocr-text">AI QUÉT 2 MẶT THẺ BHYT & TỰ ĐỘNG ĐIỀN FORM</span>
                         </button>
                         <p id="ocr-status-msg" class="text-[11px] text-slate-400 text-center">
-                            Tải lên ảnh mặt trước thẻ BHYT rồi bấm nút quét AI để tự động điền thông tin.
+                            Tải lên ảnh mặt trước (và mặt sau nếu có) của Thẻ BHYT hoặc CCCD rồi bấm nút quét AI.
                         </p>
                     </div>
 
@@ -353,7 +393,7 @@
                                 <input id="rec-sdt" type="tel" required placeholder="0905xxxxxx" class="w-full h-10 px-3 rounded-xl border-slate-300 text-xs font-semibold"/>
                             </div>
                             <div>
-                                <label class="font-bold text-slate-700 block mb-1">Số định danh VNeID</label>
+                                <label class="font-bold text-slate-700 block mb-1">Số CCCD / Định danh VNeID</label>
                                 <input id="rec-vneid" type="text" placeholder="04820000xxxx" class="w-full h-10 px-3 rounded-xl border-slate-300 font-mono font-bold text-teal-700 text-xs"/>
                             </div>
                         </div>
@@ -431,11 +471,18 @@
                         <h3 class="font-heading font-bold text-base text-teal-950">Tra Cứu Toàn Bộ Danh Sách Bệnh Nhân Đặt Lịch Hẹn</h3>
                         <p class="text-xs text-slate-500">Lọc theo Chuyên khoa, Bác sĩ khám, Trạng thái, Ngày hẹn và sắp xếp thứ tự ngày từ đầu tới cuối</p>
                     </div>
-                    <button type="button" onclick="clearLookupFilters()"
-                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
-                        <span>Đặt lại bộ lọc</span>
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="setLookupToday()"
+                                class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                            <span class="material-symbols-outlined text-sm">today</span>
+                            <span>Hôm nay</span>
+                        </button>
+                        <button type="button" onclick="clearLookupFilters()"
+                                class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                            <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                            <span>Tất cả ngày</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 text-xs">
@@ -522,17 +569,24 @@
             <!-- ============================================================= -->
             <div id="vitals-subview-queue" class="hospital-card rounded-2xl p-6 space-y-4">
 
-                <!-- Tiêu đề & Nút Đặt lại bộ lọc -->
+                <!-- Tiêu đề & Nút Hôm nay / Tất cả ngày -->
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
                         <h3 class="font-heading font-bold text-base text-teal-950">Bảng Danh Sách Bệnh Nhân Đo Chỉ Số Sinh Hiệu</h3>
-                        <p class="text-xs text-slate-500">Tra cứu theo tên, mã hồ sơ, lọc theo chuyên khoa, trạng thái đo, ngày tiếp nhận và sắp xếp thứ tự ngày</p>
+                        <p class="text-xs text-slate-500">Tra cứu theo tên, mã hồ sơ, lọc theo chuyên khoa, trạng thái đo, ngày tiếp nhận hoặc hẹn lại ưu tiên khi Bác sĩ bận</p>
                     </div>
-                    <button type="button" onclick="clearVitalsFilters()"
-                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
-                        <span>Đặt lại bộ lọc</span>
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="setVitalsToday()"
+                                class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                            <span class="material-symbols-outlined text-sm">today</span>
+                            <span>Hôm nay</span>
+                        </button>
+                        <button type="button" onclick="clearVitalsFilters()"
+                                class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                            <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                            <span>Tất cả ngày</span>
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Thanh công cụ Bộ lọc -->
@@ -666,12 +720,6 @@
                                 <p id="vt-card-allergy" class="text-slate-700 font-medium">-</p>
                             </div>
                         </div>
-
-                        <button type="button" onclick="reAnnounceCurrentVitalsPatient()"
-                                class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition">
-                            <span class="material-symbols-outlined text-base">volume_up</span>
-                            <span>Phát loa gọi bệnh nhân vào bàn đo</span>
-                        </button>
                     </div>
 
                     <!-- Cột Phải (8/12): Biểu mẫu nhập chỉ số sinh hiệu -->
@@ -738,28 +786,29 @@
         <!-- ================================================================= -->
         <section id="staff-panel-cls" class="hidden space-y-6">
 
-            <!-- Banner thông báo đang phát loa gọi bệnh nhân vào phòng CLS -->
-            <div id="cls-calling-banner" class="hidden p-4 rounded-2xl bg-sky-600 text-white font-bold text-sm flex items-center justify-between shadow-sm">
-                <span id="cls-calling-text">Mời bệnh nhân vào phòng Cận lâm sàng P201...</span>
-                <button type="button" onclick="this.parentElement.classList.add('hidden')" class="text-xs underline">Đóng</button>
-            </div>
-
             <!-- ============================================================= -->
             <!-- TRANG 3.1: BẢNG DANH SÁCH CHỜ & ĐÃ THỰC HIỆN CẬN LÂM SÀNG      -->
             <!-- ============================================================= -->
             <div id="cls-subview-queue" class="hospital-card rounded-2xl p-6 space-y-4">
 
-                <!-- Tiêu đề & Nút Đặt lại bộ lọc -->
+                <!-- Tiêu đề & Nút Hôm nay / Tất cả ngày -->
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
                         <h3 class="font-heading font-bold text-base text-teal-950">Bảng Danh Sách Chỉ Định Cận Lâm Sàng</h3>
                         <p class="text-xs text-slate-500">Tra cứu theo tên, mã chỉ định, lọc theo loại dịch vụ CLS, trạng thái thực hiện, ngày và sắp xếp thứ tự</p>
                     </div>
-                    <button type="button" onclick="clearClsFilters()"
-                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
-                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
-                        <span>Đặt lại bộ lọc</span>
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="setClsToday()"
+                                class="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-xs font-bold flex items-center gap-1 transition">
+                            <span class="material-symbols-outlined text-sm">today</span>
+                            <span>Hôm nay</span>
+                        </button>
+                        <button type="button" onclick="clearClsFilters()"
+                                class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition">
+                            <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                            <span>Tất cả ngày</span>
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Thanh công cụ Bộ lọc -->
@@ -886,12 +935,6 @@
                                 </div>
                             </div>
                         </div>
-
-                        <button type="button" onclick="reAnnounceCurrentClsPatient()"
-                                class="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition">
-                            <span class="material-symbols-outlined text-base">volume_up</span>
-                            <span>Phát loa gọi bệnh nhân vào phòng P201</span>
-                        </button>
                     </div>
 
                     <!-- Cột Phải (8/12): Biểu mẫu nhập kết quả & tải đa ảnh CLS -->

@@ -17,6 +17,11 @@
     <div id="app-header" class="sticky top-0 z-40 shadow-xs"></div>
 
     <!-- ========================================================================= -->
+    <!-- VIEW 1: TRANG CHỦ (ẨN KHI MỞ CHẾ ĐỘ TRA CỨU HỒ SƠ BỆNH ÁN)                -->
+    <!-- ========================================================================= -->
+    <div id="home-main-view">
+
+    <!-- ========================================================================= -->
     <!-- 2. SLIDER 3 ẢNH FULL CHIỀU NGANG                                          -->
     <!-- ========================================================================= -->
     <section class="w-full bg-white relative overflow-hidden select-none group">
@@ -146,6 +151,41 @@
                         <p class="font-bold text-sm text-slate-800">Khám & Nhận thuốc</p>
                         <p class="text-xs text-slate-500 mt-1">Vào thẳng phòng Bác sĩ đã chọn, nộp viện phí & lĩnh thuốc.</p>
                     </div>
+                </div>
+
+                <!-- KHUNG TRA CỨU NHANH HỒ SƠ BỆNH ÁN (KHÁCH VÃNG LAI & BỆNH NHÂN) -->
+                <div id="home-record-lookup-card" class="p-4 sm:p-5 rounded-3xl bg-white/95 border border-sky-200 shadow-md space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 border border-sky-200 flex items-center justify-center shrink-0">
+                                <span class="material-symbols-outlined text-xl">clinical_notes</span>
+                            </div>
+                            <div>
+                                <h3 class="font-heading font-extrabold text-sm text-teal-950">Tra Cứu Hồ Sơ Bệnh Án Điện Tử</h3>
+                                <p class="text-[11px] text-slate-500">Tìm nhanh theo Mã hồ sơ / Mã BN, Họ tên, Số CCCD (VNeID) hoặc Mã thẻ BHYT</p>
+                            </div>
+                        </div>
+                        <button type="button" id="btn-home-my-records-quick" onclick="openMyMedicalRecordsQuick()"
+                                class="hidden px-3 py-1.5 rounded-full bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 text-[11px] font-bold items-center gap-1 transition">
+                            <span class="material-symbols-outlined text-sm">folder_shared</span>
+                            <span>Hồ sơ của tôi</span>
+                        </button>
+                    </div>
+
+                    <form onsubmit="handleQuickHomeRecordLookup(event)" class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <div class="sm:col-span-9">
+                            <input id="home-lookup-keyword" type="text" required
+                                   placeholder="Nhập mã HS, mã BN, họ tên, số CCCD/VNeID hoặc thẻ BHYT..."
+                                   class="w-full h-10 px-3.5 rounded-xl border-slate-300 text-xs font-semibold focus:border-sky-500 focus:ring-sky-500"/>
+                        </div>
+                        <div class="sm:col-span-3">
+                            <button type="submit"
+                                    class="w-full h-10 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-sm transition">
+                                <span class="material-symbols-outlined text-base">search</span>
+                                <span>Tra cứu</span>
+                            </button>
+                        </div>
+                    </form>
                 </div>
 
             </div>
@@ -565,6 +605,154 @@
         </div>
     </section>
 
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- VIEW 2: TRA CỨU HỒ SƠ BỆNH ÁN ĐIỆN TỬ (NGAY TRONG index.html)             -->
+    <!-- Giữ nguyên Header Menu, Footer, Thông báo & Chatbot AI nổi 24/7           -->
+    <!-- ========================================================================= -->
+    <section id="record-lookup-view" class="hidden flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-7 space-y-6">
+
+        <!-- Tiêu đề & Nút quay về trang chủ -->
+        <div class="bg-white rounded-3xl p-5 sm:p-6 border border-teal-200/80 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div class="flex items-start sm:items-center gap-4">
+                <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-teal-600 to-sky-600 text-white flex items-center justify-center shadow-md shrink-0">
+                    <span class="material-symbols-outlined text-3xl">folder_shared</span>
+                </div>
+                <div class="space-y-1">
+                    <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                        <button type="button" onclick="switchHomeMainView('home')" class="hover:text-teal-700 transition font-semibold">Trang chủ</button>
+                        <span>/</span>
+                        <span class="text-teal-700 font-bold">Tra cứu hồ sơ bệnh án</span>
+                    </div>
+                    <h1 class="font-heading text-xl sm:text-2xl font-extrabold text-teal-950 tracking-tight">
+                        Tra Cứu Hồ Sơ Bệnh Án Điện Tử
+                    </h1>
+                    <p class="text-xs sm:text-sm text-slate-500">
+                        Hỗ trợ Khách vãng lai &amp; Bệnh nhân tra cứu kết quả khám, sinh hiệu, cận lâm sàng, đơn thuốc theo <b>Mã hồ sơ, Tên, CCCD/VNeID, Thẻ BHYT, Ngày khám và Chuyên khoa</b>.
+                    </p>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" onclick="switchHomeMainView('home')"
+                        class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs inline-flex items-center gap-1.5 transition">
+                    <span class="material-symbols-outlined text-base">arrow_back</span>
+                    <span>Quay về trang chủ</span>
+                </button>
+                <button type="button" id="btn-page-my-records" onclick="loadMyOwnRecords()"
+                        class="hidden px-4 py-2.5 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-800 hover:text-white border border-teal-200 font-bold text-xs items-center gap-1.5 shadow-2xs transition">
+                    <span class="material-symbols-outlined text-base">person_search</span>
+                    <span>Hồ sơ của tôi</span>
+                </button>
+                <button type="button" onclick="scrollAndHighlightBookingForm()"
+                        class="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition">
+                    <span class="material-symbols-outlined text-base">calendar_add_on</span>
+                    <span>Đặt lịch khám mới</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Khung Bộ lọc & Tìm kiếm nâng cao -->
+        <div class="bg-white rounded-3xl p-5 sm:p-6 border border-sky-200/90 shadow-md space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div class="flex items-center gap-2">
+                    <span class="material-symbols-outlined text-teal-600 text-xl">tune</span>
+                    <h2 class="font-heading font-bold text-sm sm:text-base text-teal-950">Bộ Lọc Tra Cứu Hồ Sơ Bệnh Án</h2>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <button type="button" onclick="setLookupToday()"
+                            class="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white border border-teal-200 font-bold inline-flex items-center gap-1 transition">
+                        <span class="material-symbols-outlined text-sm">today</span>
+                        <span>Khám hôm nay</span>
+                    </button>
+                    <button type="button" onclick="resetRecordLookupFilters()"
+                            class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold inline-flex items-center gap-1 transition">
+                        <span class="material-symbols-outlined text-sm">filter_alt_off</span>
+                        <span>Xóa bộ lọc</span>
+                    </button>
+                </div>
+            </div>
+
+            <form id="record-lookup-form" onsubmit="runMedicalRecordSearch(event, true)" class="space-y-3.5 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+                    <div class="lg:col-span-5">
+                        <label for="tc-keyword" class="font-bold text-slate-700 block mb-1">Từ khóa tra cứu</label>
+                        <input id="tc-keyword" type="text"
+                               placeholder="Nhập Mã HS, Mã BN, Họ tên, CCCD/VNeID hoặc Số thẻ BHYT..."
+                               class="w-full h-10 px-3.5 rounded-xl border-slate-300 text-xs font-semibold focus:border-teal-600 focus:ring-teal-600"/>
+                    </div>
+
+                    <div class="lg:col-span-3">
+                        <label for="tc-dept-filter" class="font-bold text-slate-700 block mb-1">Lọc theo Chuyên khoa</label>
+                        <select id="tc-dept-filter" onchange="onLookupFilterChanged()"
+                                class="w-full h-10 px-2.5 rounded-xl border-slate-300 bg-white font-semibold text-teal-900 text-xs focus:border-teal-600 focus:ring-teal-600">
+                            <option value="ALL">-- Tất cả chuyên khoa --</option>
+                        </select>
+                    </div>
+
+                    <div class="lg:col-span-2">
+                        <label for="tc-date-filter" class="font-bold text-slate-700 block mb-1">Lọc theo Ngày khám</label>
+                        <input id="tc-date-filter" type="date" onchange="onLookupFilterChanged()"
+                               class="w-full h-10 px-2.5 rounded-xl border-slate-300 bg-white text-xs font-semibold text-slate-700 focus:border-teal-600 focus:ring-teal-600"/>
+                    </div>
+
+                    <div class="lg:col-span-2">
+                        <label for="tc-sort-order" class="font-bold text-slate-700 block mb-1">Sắp xếp theo ngày</label>
+                        <select id="tc-sort-order" onchange="onLookupFilterChanged()"
+                                class="w-full h-10 px-2.5 rounded-xl border-slate-300 bg-white font-bold text-teal-700 text-xs focus:border-teal-600 focus:ring-teal-600">
+                            <option value="DESC">Mới nhất → Cũ nhất</option>
+                            <option value="ASC">Cũ nhất → Mới nhất</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <p class="text-[11px] text-slate-500">
+                        Mẹo: Bạn có thể nhập <b>Mã HS / Tên / CCCD / BHYT</b> rồi kết hợp lọc thêm theo <b>Chuyên khoa</b> hoặc <b>Ngày khám</b> (hoặc lọc trực tiếp theo Ngày và Khoa).
+                    </p>
+                    <button type="submit" id="btn-tc-search"
+                            class="px-6 h-10 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-md transition">
+                        <span class="material-symbols-outlined text-base">search</span>
+                        <span>Tra cứu hồ sơ</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        <!-- Thanh trạng thái kết quả & điều khiển mở rộng -->
+        <div id="tc-result-toolbar" class="hidden bg-white rounded-2xl px-5 py-3 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div id="tc-result-summary" class="font-bold text-teal-900"></div>
+            <div class="flex items-center gap-2">
+                <button type="button" onclick="toggleAllRecordCards(true)"
+                        class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-800 font-bold transition">
+                    Mở rộng tất cả
+                </button>
+                <button type="button" onclick="toggleAllRecordCards(false)"
+                        class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-800 font-bold transition">
+                    Thu gọn tất cả
+                </button>
+            </div>
+        </div>
+
+        <!-- Danh sách kết quả hồ sơ bệnh án -->
+        <div id="tc-results-container" class="space-y-4">
+            <div class="bg-white rounded-3xl p-10 text-center border border-dashed border-slate-300 space-y-2.5">
+                <div class="w-14 h-14 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center mx-auto">
+                    <span class="material-symbols-outlined text-3xl">clinical_notes</span>
+                </div>
+                <h3 class="font-heading font-bold text-base text-slate-800">Bắt đầu tra cứu hồ sơ bệnh án</h3>
+                <p class="text-xs sm:text-sm text-slate-500 max-w-xl mx-auto leading-relaxed">
+                    Nhập <b>Mã hồ sơ (HS...)</b>, <b>Mã bệnh nhân (BN...)</b>, <b>Họ và tên</b>, <b>Số CCCD/VNeID</b> hoặc <b>Số thẻ BHYT</b> — kết hợp chọn <b>Chuyên khoa</b> và <b>Ngày khám</b> phía trên rồi bấm <b>Tra cứu hồ sơ</b>.
+                </p>
+            </div>
+        </div>
+
+        <!-- Thanh phân trang -->
+        <div id="tc-pagination" class="hidden"></div>
+
+    </section>
+
     <!-- ========================================================================= -->
     <!-- 8. FOOTER ĐƯỢC NẠP TỪ FILE RIÊNG: frontend/html/footer.html               -->
     <!-- ========================================================================= -->
@@ -723,6 +911,21 @@
                     </button>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <!-- LIGHTBOX PHÓNG TO ẢNH KẾT QUẢ CLS -->
+    <div id="pub-cls-image-lightbox"
+         onclick="closePubClsImageLightbox()"
+         class="fixed inset-0 z-[95] bg-slate-950/85 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="relative max-w-4xl max-h-[90vh] flex flex-col items-center gap-2" onclick="event.stopPropagation()">
+            <button type="button" onclick="closePubClsImageLightbox()"
+                    class="self-end w-9 h-9 rounded-full bg-white/15 hover:bg-rose-600 text-white flex items-center justify-center transition">
+                <span class="material-symbols-outlined text-xl">close</span>
+            </button>
+            <img id="pub-cls-lightbox-img" src="" alt="Ảnh cận lâm sàng"
+                 class="max-h-[78vh] w-auto max-w-full object-contain rounded-2xl border border-white/20 shadow-2xl bg-black"/>
+            <div id="pub-cls-lightbox-caption" class="text-xs font-semibold text-white/90 text-center"></div>
         </div>
     </div>
 
